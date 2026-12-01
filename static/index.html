@@ -466,6 +466,10 @@
 
   /* ---- queue labels / history rows (side-panel queue) ---- */
   .qlabel{padding:12px 12px 4px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted2)}
+  .qlabel-next{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .queue-clear{flex-shrink:0;border:0;background:none;color:var(--muted2);font:inherit;cursor:pointer;padding:6px 0 6px 8px}
+  .queue-clear:hover{color:var(--text)}
+  .queue-clear:disabled{opacity:.4;cursor:default}
   .qgroup{border:1px solid var(--accent-dim);border-radius:12px;margin:6px 2px;padding:0 2px 3px;background:rgba(255,255,255,.02)}
   .qgh{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px 3px 12px;font-size:11.5px;color:var(--muted)}
   .qgh span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -570,7 +574,7 @@
         <button id="barAdd" title="Add to playlist">+</button>
         <button id="barSleep" title="Sleep timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10.5" r="7"/><path d="M10 6.5v4l2.6 1.6M7.5 2h5"/></svg></button>
         <button id="barRole" title="Output">🔊</button>
-        <input id="barVol" class="bar-vol" type="range" min="0" max="100" value="90">
+        <input id="barVol" class="bar-vol" type="range" min="0" max="100" step="0.1" value="95" aria-label="Volume">
         <button id="barQueue" title="Queue">☰</button>
         <button id="barMore" title="More">⋯</button>
       </div>
@@ -617,7 +621,7 @@
         </div>
         <div class="vol">
           <span>🔈</span>
-          <input id="vol" type="range" min="0" max="100" value="90">
+          <input id="vol" type="range" min="0" max="100" step="0.1" value="95" aria-label="Volume">
         </div>
         <div class="xfade">
           <span id="xfadeLabel">Crossfade · 4s</span>
@@ -814,8 +818,9 @@ async function loadTracks(){
 }
 async function loadSettings(){
   try{ const r=await fetch("api/settings"); if(r.ok) S.settings=await r.json(); }catch(e){}
-  S._authors=null;
+  S._authors=null; renderVolume();
 }
+setInterval(()=>{ if(!document.hidden) loadSettings(); },15000);
 async function loadPlaylists(){
   S.playlists = await (await fetch("api/playlists")).json();
 }
@@ -1042,7 +1047,9 @@ function renderAuthorIndex(){
       t.textContent=a.name; sub.textContent=a.ids.length+(a.ids.length===1?" track":" tracks"); meta.append(t,sub);
       const star=el("button","like"+(fol.has(a.key)?" on":"")); star.textContent=fol.has(a.key)?"★":"☆";
       star.title=fol.has(a.key)?"Unfollow":"Follow"; star.onclick=e=>{ e.stopPropagation(); toggleFollow(a.key); };
-      row.append(art,meta,star); row.onclick=()=>openAuthor(a.key); frag.appendChild(row);
+      row.append(art,meta,star); row.onclick=()=>openAuthor(a.key);
+      row.oncontextmenu=e=>{ e.preventDefault(); authorMenu({x:e.clientX,y:e.clientY},a); };
+      frag.appendChild(row);
     });
     listEl.appendChild(frag);
   };
@@ -1101,6 +1108,14 @@ function removeGroup(g){
   S.queue=S.queue.filter((_,r)=>!drop.has(r)); S.qgroup=S.qgroup.filter((_,r)=>!drop.has(r));
   S.order=S.order.filter(r=>!drop.has(r)).map(r=>remap[r]);
   renderQueue(); toast("Removed "+drop.size+" from queue");
+  if(S.role==="output") syncState(); else cmdQueue();
+}
+function clearQueue(){
+  if(followLocked()) return;
+  const id=currentId();
+  if(id==null) return;
+  S.queue=[id]; S.qgroup=[null]; S.order=[0]; S.pos=0;
+  renderQueue(); persist(); toast("Queue cleared");
   if(S.role==="output") syncState(); else cmdQueue();
 }
 function peekNext(){           // id of next track or null, advancing pos only if real
@@ -1454,10 +1469,23 @@ function seekTo(time){
   persist(); syncState();
 }
 const vol=$("#vol"), barVol=$("#barVol");
+// Piecewise linear response around the shared, configurable midpoint.
+const volumeCurve=()=>S.settings.volumeCurve||{position:75,volume:50};
+const curveValue=(pct,c)=>pct<=c.position?pct/c.position*c.volume/100:
+  c.volume/100+(pct-c.position)/(100-c.position)*(1-c.volume/100);
+const sliderToVolume=pct=>curveValue(pct,volumeCurve());
+const volumeToSlider=v=>{ const c=volumeCurve(), mid=c.volume/100;
+  return v<=mid?v/mid*c.position:c.position+(v-mid)/(1-mid)*(100-c.position); };
+function renderVolume(){
+  const pct=volumeToSlider(S.volume);
+  [vol,barVol].forEach(input=>{
+    input.value=pct; input.style.setProperty("--fill",pct+"%");
+    input.setAttribute("aria-valuetext",Math.round(S.volume*100)+"% volume");
+  });
+}
+renderVolume();
 function setVolume(v){
-  S.volume=v; const pct=Math.round(v*100);
-  vol.value=pct; vol.style.setProperty("--fill",pct+"%");
-  barVol.value=pct; barVol.style.setProperty("--fill",pct+"%");
+  S.volume=v; renderVolume();
   // Don't cancel a fade-to-zero that's already in flight (a pause, or the
   // outgoing half of a crossfade) — bumping _ft here would silently cancel
   // a pending pause. Only snap the level when no fade is running, or the
@@ -1467,7 +1495,7 @@ function setVolume(v){
   }
 }
 function onVolInput(pct){
-  setVolume(pct/100); persist();
+  setVolume(sliderToVolume(pct)); persist();
   if(S.role==="output") syncState(); else sendCmdSoon("volume",S.volume);
 }
 vol.addEventListener("input",()=>onVolInput(+vol.value));
@@ -1514,7 +1542,16 @@ function qItem(id,cls,xText){
   });
   return {it,x};
 }
-const qLabel=txt=>{ const d=el("div","qlabel"); d.textContent=txt; return d; };
+const qLabel=txt=>{
+  const d=el("div","qlabel"); d.textContent=txt;
+  if(txt==="Up next"){
+    d.classList.add("qlabel-next");
+    const b=el("button","queue-clear"); b.type="button"; b.textContent="Clear queue";
+    b.title="Remove all queued songs and keep the current song playing";
+    b.disabled=S.queue.length<=1; b.onclick=clearQueue; d.appendChild(b);
+  }
+  return d;
+};
 // withHistory (side panel + full-screen queue): recently played tracks above, then now-playing, then up-next
 function fillQueue(body,withHistory){
   body.innerHTML="";
@@ -1848,6 +1885,15 @@ async function removeCover(p){
   await afterCoverChange(p.id); toast("Cover removed");
 }
 const playlistIds = p => p.isSmart ? smartIds(p.rules||{}) : (p.trackIds||[]).filter(id=>S.byId.has(id));
+function authorMenu(anchor,a){
+  closeMenu(); scrim=el("div","scrim"); scrim.onclick=closeMenu; scrim.oncontextmenu=e=>{ e.preventDefault(); closeMenu(); }; document.body.appendChild(scrim);
+  const m=el("div","menu"), ids=a.ids.slice();
+  const add=(l,fn)=>{ const b=el("button"); b.textContent=l; b.onclick=()=>{fn();closeMenu();}; m.appendChild(b); };
+  add("Play",()=>{ openAuthor(a.key); if(ids.length) playFrom(ids,0); });
+  add("Play next",()=>playNextMany(ids,a.name));
+  add("Add to queue",()=>addQueueMany(ids,a.name));
+  placeMenu(m,anchor);
+}
 function playlistMenu(anchor,p){            // anchor: the ⋯ button, or {x,y} for a right-click
   closeMenu(); scrim=el("div","scrim"); scrim.onclick=closeMenu; scrim.oncontextmenu=e=>{ e.preventDefault(); closeMenu(); }; document.body.appendChild(scrim);
   const m=el("div","menu");
@@ -2006,6 +2052,51 @@ function pullSection(fail){
   return box;
 }
 
+// Shared slider response; preview does not change playback until the test slider is used.
+function volumeCurveSection(){
+  const box=el("section"), curve={...volumeCurve()};
+  box.innerHTML='<h3 class="sec">Volume curve</h3><p class="bk-info">Spread quiet volumes over more of the slider. Saved for all your devices. Horizontal: slider position. Vertical: actual volume.</p>';
+  const graph=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  graph.setAttribute("viewBox","0 0 320 180"); graph.setAttribute("role","img");
+  graph.style.cssText="display:block;width:100%;max-width:420px;margin:12px auto";
+  box.appendChild(graph);
+  const controls={};
+  for(const [key,title] of [["position","Slider position"],["volume","Volume at that position"]]){
+    const label=el("label"), text=el("span"), input=el("input");
+    label.style.cssText="display:block;margin:12px 0"; input.type="range"; input.min=1; input.max=99; input.value=curve[key]; input.style.cssText="width:100%;margin:0;box-sizing:border-box";
+    label.append(text,input); box.appendChild(label); controls[key]={text,input,title};
+    input.oninput=()=>{curve[key]=+input.value; paint();};
+  }
+  const testLabel=el("label"), test=el("input"), readout=el("span");
+  test.type="range"; test.min=0; test.max=100; test.step=.1; test.value=0; test.style.cssText="width:100%;margin:0;box-sizing:border-box";
+  testLabel.append(readout,test); box.appendChild(testLabel);
+  const actions=el("div","bk-acts"), save=el("button","btn accent"), reset=el("button","btn"), status=el("p","bk-info");
+  save.textContent="Save curve"; reset.textContent="Reset to linear"; status.setAttribute("role","status");
+  actions.append(save,reset); box.append(actions,status);
+  function paint(){
+    for(const [key,c] of Object.entries(controls)) c.text.textContent=c.title+": "+curve[key]+"%";
+    const x=30+curve.position*2.7,y=150-curve.volume*1.3;
+    graph.innerHTML='<path d="M30 20V150H300 M30 150L300 20" fill="none" stroke="currentColor" opacity=".25"/>'+
+      '<path d="M30 150L'+x+' '+y+'L300 20" fill="none" stroke="var(--accent)" stroke-width="3"/>'+
+      '<circle cx="'+x+'" cy="'+y+'" r="5" fill="var(--accent)"/>'+
+      '<g fill="currentColor" font-size="11"><text x="8" y="18">100%</text><text x="12" y="166">0</text><text x="265" y="166">100%</text></g>';
+    graph.setAttribute("aria-label",curve.position+"% slider position gives "+curve.volume+"% volume");
+    readout.textContent="Test slider: "+Math.round(+test.value)+"% → "+Math.round(curveValue(+test.value,curve)*100)+"% volume";
+  }
+  test.oninput=()=>{setVolume(curveValue(+test.value,curve)); persist();
+    if(S.role==="output") syncState(); else sendCmdSoon("volume",S.volume); paint();};
+  reset.onclick=()=>{curve.position=50;curve.volume=50; for(const k in controls) controls[k].input.value=curve[k];paint();status.textContent="Linear curve selected. Save to apply on all devices.";};
+  save.onclick=async()=>{
+    save.disabled=true; status.textContent="Saving…";
+    try{
+      const r=await fetch("api/settings",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({volumeCurve:curve})});
+      if(!r.ok) throw Error((await r.json()).detail||"Could not save curve");
+      S.settings=await r.json();renderVolume();status.textContent="Saved for all devices.";
+    }catch(e){status.textContent=e.message;}finally{save.disabled=false;}
+  };
+  paint();return box;
+}
+
 // ---- backups (owner only; server does the work, see /api/backups) ----
 function backupsModal(){
   const card=el("div","card"); const m=modal(card);
@@ -2023,6 +2114,7 @@ function backupsModal(){
     card.innerHTML="";
     if(phoneUI()) card.appendChild(accountButtons(m));
     card.appendChild(tabsSection(fail));
+    card.appendChild(volumeCurveSection());
     card.insertAdjacentHTML("beforeend",'<h3 class="sec">Authors</h3>');
     const ainfo=el("div","bk-info");
     ainfo.textContent="Text that separates several authors in one artist, e.g. “/” turns “name1 / name2” into two authors. A few characters are fine; empty keeps each artist as one author.";
@@ -2482,8 +2574,7 @@ function restore(){
   if(!d) return;
   _applyingSync=true; // local-only restore; suppress any outgoing sync until connected
   S.volume=d.volume??0.9; S.crossfade=d.crossfade??4; S.shuffle=!!d.shuffle; S.repeat=d.repeat||"off";
-  vol.value=Math.round(S.volume*100); vol.style.setProperty("--fill",(S.volume*100)+"%");
-  barVol.value=vol.value; barVol.style.setProperty("--fill",(S.volume*100)+"%");
+  renderVolume();
   xfadeEl.value=S.crossfade; xfadeEl.style.setProperty("--fill",(S.crossfade/30*100)+"%"); syncXfadeLabel();
   syncShuffleUI(); syncRepeatUI();
   aud.forEach(a=>a.volume=S.volume);

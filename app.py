@@ -846,7 +846,7 @@ def _norm_hidden(raw) -> list[str]:
 
 def _read_settings(c) -> dict:
     m = {r["key"]: r["value"] for r in c.execute(
-        "SELECT key,value FROM meta WHERE key IN ('author_sep','following','tab_order','tab_hidden')")}
+        "SELECT key,value FROM meta WHERE key IN ('author_sep','following','tab_order','tab_hidden','volume_curve')")}
     try:
         tabs = _norm_tabs(json.loads(m.get("tab_order") or "[]"))
     except ValueError:
@@ -861,7 +861,11 @@ def _read_settings(c) -> dict:
         following = [k for k in json.loads(m.get("following") or "[]") if isinstance(k, str)]
     except ValueError:
         following = []
-    return {"authorSep": m.get("author_sep", DEFAULT_AUTHOR_SEP), "following": following, "tabOrder": tabs, "hiddenTabs": hidden}
+    try:
+        curve = json.loads(m.get("volume_curve") or '{"position":75,"volume":50}')
+    except ValueError:
+        curve = {"position": 75, "volume": 50}
+    return {"volumeCurve": curve, "authorSep": m.get("author_sep", DEFAULT_AUTHOR_SEP), "following": following, "tabOrder": tabs, "hiddenTabs": hidden}
 
 @app.get("/api/settings")
 def get_settings():
@@ -870,9 +874,14 @@ def get_settings():
 
 @app.put("/api/settings", dependencies=OWNER)
 def put_settings(body: dict = Body(...)):
-    """Partial update: send any of authorSep, tabOrder, hiddenTabs."""
+    """Partial update: send any of authorSep, tabOrder, hiddenTabs, volumeCurve."""
     sep, tabs, hid = body.get("authorSep"), body.get("tabOrder"), body.get("hiddenTabs")
-    if sep is None and tabs is None and hid is None:
+    curve = body.get("volumeCurve")
+    if curve is not None and (not isinstance(curve, dict) or
+            any(type(curve.get(k)) not in (int, float) or not 1 <= curve[k] <= 99
+                for k in ("position", "volume"))):
+        raise HTTPException(400, "Volume curve position and volume must be between 1 and 99")
+    if sep is None and tabs is None and hid is None and curve is None:
         raise HTTPException(400, "Nothing to change")
     if hid is not None and (not isinstance(hid, list) or not all(isinstance(t, str) for t in hid)):
         raise HTTPException(400, "hiddenTabs must be a list of tab names")
@@ -883,6 +892,9 @@ def put_settings(body: dict = Body(...)):
     if tabs is not None and (not isinstance(tabs, list) or not all(isinstance(t, str) for t in tabs)):
         raise HTTPException(400, "tabOrder must be a list of tab names")
     with _SETTINGS_LOCK, db() as c:
+        if curve is not None:
+            c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('volume_curve',?)",
+                      (json.dumps({k: curve[k] for k in ("position", "volume")}),))
         if sep is not None:
             c.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('author_sep',?)", (sep.strip(),))
         if hid is not None:
