@@ -111,21 +111,23 @@
   .btn{border:1px solid var(--line);background:var(--bg2);padding:10px 16px;border-radius:10px;color:var(--text)}
   .btn:hover{border-color:var(--accent-dim)}
   .btn.accent{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}
-  #myMix{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px 16px;
-    width:min(100%,520px);margin:0 auto;padding:18px 0 4px;background:radial-gradient(ellipse closest-side,#e0a85b10,transparent)}
-  #myMix strong{grid-column:1/-1;font-size:16px;letter-spacing:.3px}
-  #myMix svg{width:58px;height:58px;padding:17px;border-radius:50%;fill:var(--bg);
-    background:linear-gradient(145deg,#ffd48b,var(--accent));box-shadow:0 0 0 5px #e0a85b12,0 4px 26px #e0a85b26;
-    transition:transform .2s}
-  #myMix:hover svg{transform:scale(1.06)}
-  #myMix:active svg{transform:scale(.97)}
+  .mix-stage{width:min(100%,780px);margin:auto;text-align:center}
+  #myMix{display:grid;place-items:center;position:relative;isolation:isolate;width:100%;height:clamp(212px,27vw,276px)}
+  #myMix canvas{position:absolute;width:100%;height:100%;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 15% 85%,transparent),linear-gradient(transparent,#000 18% 82%,transparent);mask-composite:intersect}
+  #myMix svg{width:clamp(90px,12vw,114px);aspect-ratio:1;padding:0;fill:#fff1d9;
+    background:radial-gradient(closest-side,#14110ee6 12%,#14110e99 49%,transparent);transition:transform .18s}
+  #myMix:hover svg{transform:scale(1.08);fill:white}
+  #myMix:active svg{transform:scale(.94)}
+  .mix-wings:not([hidden]){position:absolute;display:grid;grid-template-columns:1fr 58px 1fr;gap:16px;align-items:center;width:min(100%,520px);z-index:-1}
   .mix-wave{display:flex;align-items:center;justify-content:space-between;mask-image:linear-gradient(to right,transparent,#000 90%)}
-  .mix-wave:nth-of-type(2){transform:scaleX(-1)}
+  .mix-wave:last-child{grid-column:3;transform:scaleX(-1)}
   .mix-wave i{width:clamp(2px,.5vw,3px);border-radius:3px;background:var(--accent)}
-  @media(prefers-reduced-motion:no-preference){
-    #myMix.active i{animation:mixPulse .8s ease-in-out infinite alternate}
-    @keyframes mixPulse{from{transform:scaleY(.38)}to{transform:scaleY(1.12)}}
-  }
+  .mix-stage strong{font-size:16px;letter-spacing:.3px}
+  .mix-options{display:flex;justify-content:center}
+  .mix-options button{width:38px;height:34px;padding:0 3px;color:var(--muted)}
+  .mix-options button:after{content:"";display:block;height:3px;background:currentColor;opacity:.32;border-radius:4px}
+  .mix-options button:hover:after{opacity:.75}
+  .mix-options button[aria-pressed=true]:after{background:var(--accent);opacity:1}
   .pin-hint{margin:10px;padding:12px;background:var(--bg2);border-radius:10px;color:var(--muted);font-size:13px}
   .pl-index{display:flex;flex-wrap:wrap;gap:10px;padding:8px 8px 0}
   .pl-card{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px;
@@ -697,6 +699,7 @@
   <button id="fab"></button>
   <div id="toast"></div>
 
+<script src="mix-visual.js"></script>
 <script src="mix.js"></script>
 <script>
 (() => {
@@ -1008,12 +1011,8 @@ function render(){
 
   if(S.view==="home" && !S.search.trim()){
     if(!S.guest && S.allIds.length){
-      const mix=el("button"); mix.id="myMix";
-      const bars=[4,8,7,10,16,12,6,9,15,23,17,9,5,11,18,14,9,16,29,39,26,13,8,16,22,12,9,16,31,45,34,21,12,19,10];
-      const wave='<span class="mix-wave" aria-hidden="true">'+bars.map((h,i)=>
-        '<i style="height:'+h+'px;animation-delay:-'+((i*37)%140)+'0ms"></i>').join("")+'</span>';
-      mix.innerHTML=wave+'<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>'+wave+'<strong>My Mix</strong>';
-      mix.onclick=startMix; listEl.appendChild(mix); updateMixButton();
+      listEl.appendChild(mixStage); updateMixButton();
+      if(aud.some(a=>!a.paused))enableVisualizer();
     }
     const pinned=S.playlists.filter(p=>p.pinned);
     if(pinned.length){
@@ -1089,7 +1088,7 @@ function render(){
     row.oncontextmenu=e=>{ e.preventDefault(); openMenu({x:e.clientX,y:e.clientY}, id); };
     row.onclick=e=>{
       if(t.broken){ toast("“"+t.title+"” is an empty file — re-download it"); return; }
-      if(S.view==="history"){ openMenu({x:e.clientX,y:e.clientY},id,()=>playFrom(ids,i)); return; }   // history: pick what to do
+      if(S.view==="history"){ openMenu({x:e.clientX,y:e.clientY},id,()=>inMix()?playNow(id):playFrom(ids,i)); return; }   // history: pick what to do
       playFrom(ids,i); };
     frag.appendChild(row);
   });
@@ -1180,12 +1179,75 @@ function renderPlaylistCards(playlists){
 }
 
 // Generated slots use the existing synced queue metadata. Manual slots retain their order.
+const mixStage=el("div","mix-stage");
+mixStage.innerHTML='<button id="myMix"><canvas aria-hidden="true"></canvas><span class="mix-wings" aria-hidden="true" hidden></span><svg viewBox="-20 -20 72 72" aria-hidden="true"><path/></svg></button><strong>My Mix</strong><div class="mix-options" role="group" aria-label="Visualization"></div>';
+mixStage.querySelector("button").onclick=startMix;
+const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const visual=mixVisualizer(mixStage.querySelector("canvas"),mixStage.querySelector(".mix-wings"),()=>!inMix()||!S.playing||cur().paused,reducedMotion);
+const mixOptions=mixStage.querySelector(".mix-options");
+function selectEffect(key){
+  visual.select(key);
+  for(const b of mixOptions.children)b.setAttribute("aria-pressed",b.dataset.effect===key);
+}
+for(const [key,name] of mixEffects){
+  const b=el("button");
+  b.dataset.effect=key; b.title=name; b.setAttribute("aria-label",name);
+  b.onclick=()=>{selectEffect(key);localStorage.setItem("mixEffect",key)};
+  mixOptions.append(b);
+}
+const savedEffect=localStorage.getItem("mixEffect");
+selectEffect(mixEffects.some(([key])=>key===savedEffect)?savedEffect:"7");
+
+// Tap both players during crossfades. Prefer a capture stream to keep native playback independent.
+let visualContext,mixAnalyzer;
+const taps=new Map();
+function tapPlayer(a){
+  if(a.paused||a.readyState<2||taps.has(a)||visualContext?.state!=="running")return;
+  try{
+    const capture=a.captureStream||a.mozCaptureStream;
+    if(capture){
+      const stream=capture.call(a);
+      const source=visualContext.createMediaStreamSource(stream);
+      source.connect(mixAnalyzer);
+      taps.set(a,source);
+      a.addEventListener("emptied",()=>{
+        source.disconnect(); stream.getTracks().forEach(t=>t.stop()); taps.delete(a);
+      },{once:true});
+    }else{
+      const source=visualContext.createMediaElementSource(a);
+      source.connect(visualContext.destination);
+      source.connect(mixAnalyzer);
+      taps.set(a,source);
+    }
+  }catch(error){console.warn("Visualization unavailable",error)}
+}
+function enableVisualizer(){
+  if(!inMix()||!mixStage.isConnected)return;
+  if(!visualContext){
+    if(!window.AudioContext||reducedMotion.matches)return;
+    visualContext=new AudioContext();
+    mixAnalyzer=visual.connect(visualContext);
+    visualContext.onstatechange=()=>aud.forEach(tapPlayer);
+  }
+  if(visualContext.state==="suspended")visualContext.resume().catch(()=>{});
+  aud.forEach(tapPlayer);
+}
+for(const a of aud){
+  a.addEventListener("playing",enableVisualizer);
+  a.addEventListener("loadstart",()=>{if(a===cur())visual.newTrack()});
+  // After a crossfade, calibrate against the incoming track alone.
+  a.addEventListener("pause",()=>{if(a!==cur()&&inMix())visual.newTrack()});
+}
+for(const event of ["click","keydown"])document.addEventListener(event,enableVisualizer,true);
+
+// Manual tracks belong to the mix session, but are not recommendations.
+function isSuggestedTrack(){ return !!S.qgroup[S.order[S.pos]]?.mix; }
 function inMix(){ return S.qgroup.some(g=>g?.mix); }
 function updateMixButton(){
   const b=$("#myMix"); if(!b) return;
   const active=inMix(), playing=active&&S.playing;
   b.classList.toggle("active",playing);
-  b.querySelector("path").setAttribute("d",playing?"M5 3h5v18H5zM14 3h5v18h-5z":"M6 3Q6 1 8 2L22 11Q23 12 22 13L8 22Q6 23 6 21Z");
+  b.querySelector("path").setAttribute("d",playing?"M6 8a3.5 3.5 0 0 1 7 0v16a3.5 3.5 0 0 1-7 0zM19 8a3.5 3.5 0 0 1 7 0v16a3.5 3.5 0 0 1-7 0z":"M7 7Q7 2 12 4.5L27 13Q32 16 27 19L12 27.5Q7 30 7 25Z");
   b.title=(playing?"Pause":active?"Resume":"Play")+" My Mix";
   b.setAttribute("aria-label",b.title);
 }
@@ -1210,6 +1272,7 @@ function startMix(){
   S.shuffle=false; syncShuffleUI();
   S.queue=[first.id]; S.qgroup=[{mix:true}]; buildOrder(0);
   fillMix();
+  enableVisualizer();
   showPlayer(); transitionTo(first.id,FADE);
   if(S.role!=="output") cmdPlayTrack();
 }
@@ -1335,7 +1398,6 @@ function finishListening(reason){
   }
   fetch("api/listening/"+entry.id,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},
     body:JSON.stringify({source:entry.source,seconds,fraction,skipped})}).catch(()=>{});
-  return skipped;
 }
 addEventListener("pagehide",()=>finishListening("exit"));
 function transitionTo(id, dur, reason="manual"){
@@ -1343,7 +1405,7 @@ function transitionTo(id, dur, reason="manual"){
   if(S.role==="output"){
     finishListening(reason);
     if(inMix()) fillMix();
-    listening={id,source:S.qgroup[S.order[S.pos]]?.mix?"mix":reason==="manual"?"manual":"queue"};
+    listening={id,source:isSuggestedTrack()?"mix":reason==="manual"?"manual":"queue"};
     ensureKeepAlive();
     const inn=oth();
     inn.src="api/stream/"+id; inn.currentTime=0; inn.volume=0;
@@ -1405,7 +1467,8 @@ function nextTrack(){
   if(followLocked()) return;
   if(S.role!=="output"){ sendCmd({name:"next"}); return; }
   if(inMix() && S.repeat!=="one"){
-    if(finishListening("skip")) refreshSuggestions();
+    // Score the skip before filling the tail, keeping all visible slots intact.
+    finishListening("skip");
   }
   const id=peekNext(); if(id!=null) transitionTo(id,FADE,"skip");
 }
@@ -2765,7 +2828,7 @@ function randomHere(){
 }
 addEventListener("keydown",e=>{
   const target=e.target, typing=target.isContentEditable||target.closest("textarea,select,input:not([type=range]):not([type=button]):not([type=checkbox])");
-  if(typing) return;
+  if(typing||target.closest(".mix-stage button")&&e.code==="Space") return;
   if(e.code==="KeyW"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&!e.repeat){e.preventDefault();randomHere();return;}
   if(e.code==="Space"){
     e.preventDefault();e.stopPropagation();if(!e.repeat) togglePlay();return;
@@ -2907,7 +2970,7 @@ function enforceSingleAudio(){
 // make it seek the wrong <audio>.
 function loadAt(id, time, play){
   hardStop();
-  listening={id,source:S.qgroup[S.order[S.pos]]?.mix?"mix":"queue"};
+  listening={id,source:isSuggestedTrack()?"mix":"queue"};
   const a=cur();
   a.src="api/stream/"+id; a.volume=S.volume;
   if(time>0.5) a.addEventListener("loadedmetadata",function once(){
