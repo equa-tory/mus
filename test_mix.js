@@ -43,3 +43,33 @@ test('repeated skips can temporarily outweigh an old favourite', ()=>{
   assert.equal(pick(tracks,[],[],true,()=>0,context).id,3);
   assert.equal(pick(tracks,[],[],true,()=>0).id,2);
 });
+
+const {newListening,sampleListening} = require('node:vm').runInNewContext(
+  fs.readFileSync(__dirname+'/static/listening.js','utf8')+'\n({newListening,sampleListening})',
+  {crypto:require('node:crypto').webcrypto}
+);
+test('seek gaps, paused samples and device handoff do not inflate listening', ()=>{
+  const ranges=(...pairs)=>({length:pairs.length,start:i=>pairs[i][0],end:i=>pairs[i][1]});
+  const first=newListening(7,'mix');
+  sampleListening(first,ranges([0,3]),false);
+  sampleListening(first,ranges([0,3]),true);
+  sampleListening(first,ranges([0,3],[80,84]),true);
+  first.counted=true;
+  const next=newListening(7,'queue','none',JSON.parse(JSON.stringify(first)));
+  sampleListening(next,ranges([82,90]),false);
+  assert.equal(next.playId,first.playId);
+  assert.equal(next.seconds,13);
+  assert.equal(next.background,4);
+  assert.equal(next.source,'mix');
+  assert.equal(next.counted,true);
+  assert.notEqual(newListening(7,'mix','auto').playId,next.playId);
+});
+test('listening signals require an actual response and retain the latest five choices', ()=>{
+  const {listeningSignal,addMixSignal}=require('./static/listening.js');
+  assert.equal(listeningSignal({source:'mix',seconds:16,fraction:.1}),null);
+  assert.equal(listeningSignal({source:'manual',seconds:16,fraction:.1}),1);
+  assert.equal(listeningSignal({source:'mix',seconds:3,fraction:.1,skipped:true}),-.85);
+  const signals=[];
+  for(const id of [1,2,3,4,5,6,2]) addMixSignal(signals,id,1,100);
+  assert.deepEqual(signals.map(s=>s.id),[3,4,5,6,2]);
+});

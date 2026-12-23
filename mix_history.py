@@ -35,13 +35,11 @@ def sessions(events):
         end = max(end or start, event["end"])
 
 
-def observations(listens):
+def observations(listens, plays=()):
     """Actual reactions, including first observed mix plays. Never count pending slots."""
     groups = {}
     seen = set()
-    pairs = Counter()
-    previous = None
-    for new, event in sessions(listens):
+    for event in listens:
         tid, source = event["track_id"], event["source"]
         labels = [source]
         if source == "mix" and tid not in seen:
@@ -53,9 +51,19 @@ def observations(listens):
             group["total"] += 1
             group["earlySkips"] += event["skipped"]
             group["completed"] += int(event["fraction"] >= .9)
+
+    # Prior to listening telemetry only history is available. Keep these pairs
+    # separate and avoid counting history and listening for the same play.
+    cutoff = listens[0]["start"] if listens else float("inf")
+    legacy = [dict(track_id=p["track_id"], start=p["played_at"], end=p["played_at"],
+                   source="unknown") for p in plays if p["played_at"] < cutoff and not p.get("play_id")]
+    pairs = Counter()
+    previous = None
+    for new, event in sessions(legacy + listens):
+        tid, source = event["track_id"], event["source"]
         if new:
             previous = None
-        if event["skipped"] or event["fraction"] < .5 or event.get("repeat_kind") == "auto":
+        if event.get("skipped") or event.get("fraction", 1) < .5 or event.get("repeat_kind") == "auto":
             previous = None
             continue
         if previous and previous[0] != tid:
@@ -63,3 +71,20 @@ def observations(listens):
             pairs[(*previous, tid, source)] += 1
         previous = (tid, source)
     return groups, pairs
+
+
+def migrate(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS listening (
+        id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        ended_at REAL NOT NULL, source TEXT NOT NULL, seconds REAL NOT NULL,
+        fraction REAL NOT NULL, skipped INTEGER NOT NULL
+    )""")
+    columns = dict(started_at="REAL", repeat_kind="TEXT", background="REAL", pauses="INTEGER",
+                   seeks="INTEGER", reason="TEXT")
+    for table, fields in (("history", {}), ("listening", columns)):
+        existing = {row[1] for row in c.execute(f"PRAGMA table_info({table})")}
+        for name, kind in dict(fields, play_id="TEXT").items():
+            if name not in existing:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_play_id ON {table}(play_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS listening_track ON listening(track_id)")

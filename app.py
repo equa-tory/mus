@@ -19,10 +19,12 @@ import asyncio
 import sqlite3
 import threading
 import subprocess
+from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
-from mix_history import LIMIT, apply_history
-from datetime import datetime
+import audio_analysis
+import mix_history
 
 from fastapi import FastAPI, HTTPException, Body, Request, Depends
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -164,17 +166,14 @@ def init_db():
 def migrate_db():
     """Columns added after the first release (also needed after restoring an older backup)."""
     with db() as c:
-        c.execute("""CREATE TABLE IF NOT EXISTS listening (
-            id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-            ended_at REAL NOT NULL, source TEXT NOT NULL, seconds REAL NOT NULL,
-            fraction REAL NOT NULL, skipped INTEGER NOT NULL
-        )""")
+        mix_history.migrate(c)
         if "pinned" not in {r[1] for r in c.execute("PRAGMA table_info(playlists)")}:
             c.execute("ALTER TABLE playlists ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in c.execute("PRAGMA table_info(tracks)")}
         if "missing" not in cols:
             # missing=1: the file is gone but the row stays because likes / playlists / history hang on it
             c.execute("ALTER TABLE tracks ADD COLUMN missing INTEGER DEFAULT 0")
+        audio_analysis.schedule(c, recover=True)
         # "Recently added" follows the files' dates, not the day they were first scanned (one-off backfill)
         if not c.execute("SELECT 1 FROM meta WHERE key='added_from_files'").fetchone():
             c.execute("UPDATE tracks SET added_at=MIN(COALESCE(added_at,mtime),mtime) WHERE mtime>?", (_MIN_SANE_TS,))
@@ -372,6 +371,11 @@ def _scan_worker():
                     (sp, title, artist, album, album_artist, track_no, duration, ext,
                      st.st_size, st.st_mtime, has_art, art_ext, scan_id, guess, guess, row["id"]))
                 tid = row["id"]
+                if row["path"] == sp:  # changed in place, not a move claimed above
+                    cur.execute("DELETE FROM audio_analysis WHERE track_id=?", (tid,))
+                else:
+                    # A pending read of the old path can fail after a rename.
+                    cur.execute("DELETE FROM audio_analysis WHERE track_id=? AND status!='ready'", (tid,))
                 # clear stale art if format changed / removed
                 if row["has_art"] and row["art_ext"]:
                     old = ART_DIR / f"{tid}{row['art_ext']}"
@@ -397,23 +401,24 @@ def _scan_worker():
         gone = list(cur.execute("""SELECT id,art_ext,size,mtime,duration,title,artist,album,liked,play_count,
                 last_played_at, added_at, missing,
                 EXISTS(SELECT 1 FROM playlist_tracks WHERE track_id=tracks.id) AS in_pl,
-                EXISTS(SELECT 1 FROM history WHERE track_id=tracks.id) AS in_hist
+                (EXISTS(SELECT 1 FROM history WHERE track_id=tracks.id) OR
+                 EXISTS(SELECT 1 FROM listening WHERE track_id=tracks.id)) AS in_hist
             FROM tracks WHERE last_scan!=?""", (scan_id,)))
         alive_fp, alive_stat = {}, {}
-        if any(g["liked"] or g["play_count"] or g["in_pl"] or g["in_hist"] for g in gone):
+        if gone:
             for a in cur.execute("SELECT id,size,mtime,duration,title,artist,album FROM tracks WHERE last_scan=?", (scan_id,)):
                 alive_fp.setdefault(_fp(a["size"], a["duration"], a["title"], a["artist"], a["album"]), []).append(a["id"])
                 alive_stat.setdefault((a["size"], a["mtime"]), []).append(a["id"])
         removed = kept = merged = 0
         for g in gone:
-            if not (g["liked"] or g["play_count"] or g["in_pl"] or g["in_hist"]):
+            sid = next(iter(alive_fp.get(_fp(g["size"], g["duration"], g["title"], g["artist"], g["album"]), [])
+                            or alive_stat.get((g["size"], g["mtime"]), [])), None)
+            if sid is None and not (g["liked"] or g["play_count"] or g["in_pl"] or g["in_hist"]):
                 if g["art_ext"]:
                     (ART_DIR / f"{g['id']}{g['art_ext']}").unlink(missing_ok=True)
                 cur.execute("DELETE FROM tracks WHERE id=?", (g["id"],))
                 removed += 1
                 continue
-            sid = next(iter(alive_fp.get(_fp(g["size"], g["duration"], g["title"], g["artist"], g["album"]), [])
-                            or alive_stat.get((g["size"], g["mtime"]), [])), None)
             if sid is not None:    # a copy of this song is in the library: hand everything over to it
                 cur.execute("""UPDATE tracks SET liked=MAX(liked,?), play_count=play_count+?,
                     last_played_at=COALESCE(MAX(last_played_at,?), last_played_at, ?),
@@ -421,6 +426,7 @@ def _scan_worker():
                     (g["liked"] or 0, g["play_count"] or 0, g["last_played_at"], g["last_played_at"],
                      g["added_at"], g["added_at"], sid))
                 cur.execute("UPDATE OR IGNORE playlist_tracks SET track_id=? WHERE track_id=?", (sid, g["id"]))
+                audio_analysis.merge(cur, g["id"], sid)
                 cur.execute("UPDATE listening SET track_id=? WHERE track_id=?", (sid, g["id"]))
                 cur.execute("UPDATE history SET track_id=? WHERE track_id=?", (sid, g["id"]))
                 if g["art_ext"]:
@@ -432,8 +438,10 @@ def _scan_worker():
                 kept += 1
         SCAN["removed"], SCAN["missing"], SCAN["merged"] = removed, kept, merged
 
+        audio_analysis.schedule(conn)
         conn.commit()
         conn.close()
+        audio_analysis.wake.set()
     except Exception as e:
         SCAN["error"] = str(e)
     finally:
@@ -449,7 +457,20 @@ def login_gate(request: Request):
     if REQUIRE_LOGIN and path.startswith("/api/") and path not in _OPEN_API and not _is_owner(request):
         raise HTTPException(401, "Log in first")
 
-app = FastAPI(title="Music", dependencies=[Depends(login_gate)])
+@asynccontextmanager
+async def lifespan(app):
+    stop = threading.Event()
+    worker = threading.Thread(target=audio_analysis.worker, args=(db, stop), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        audio_analysis.wake.set()
+        worker.join(timeout=1)
+
+
+app = FastAPI(title="Music", dependencies=[Depends(login_gate)], lifespan=lifespan)
 init_db()
 migrate_db()
 import roots                                  # noqa: E402  (the library's music folders, see roots.py)
@@ -476,8 +497,9 @@ def get_tracks():
         rows = c.execute("SELECT * FROM tracks WHERE missing=0 ORDER BY album_artist, album, track_no, title")
         tracks = [track_dict(r) for r in rows]
         by_id = {t["id"]: t for t in tracks}
-        apply_history(by_id, c.execute("SELECT * FROM history ORDER BY id DESC LIMIT ?", (LIMIT,)),
-                      c.execute("SELECT * FROM listening ORDER BY id DESC LIMIT ?", (LIMIT,)), time.time())
+        mix_history.apply_history(
+            by_id, c.execute("SELECT * FROM history ORDER BY id DESC LIMIT ?", (mix_history.LIMIT,)),
+            c.execute("SELECT * FROM listening ORDER BY id DESC LIMIT ?", (mix_history.LIMIT,)), time.time())
         return tracks
 
 # --- Live ALAC -> WAV transcode ---------------------------------------------
@@ -764,6 +786,7 @@ def _restore_from(path: Path):
         finally:
             keep.close(); live.close(); src.close()
     migrate_db()                            # an older backup may predate newer columns
+    audio_analysis.wake.set()
 
 def _backup_info(p: Path) -> dict:
     st = p.stat()
@@ -1109,32 +1132,59 @@ def like(track_id: int):
         c.execute("UPDATE tracks SET liked=? WHERE id=?", (new, track_id))
     return {"liked": bool(new)}
 
+def _check_play_id(play_id):
+    if play_id is not None and (not isinstance(play_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", play_id)):
+        raise HTTPException(400, "Invalid play id")
+
+
 @app.post("/api/listening/{track_id}", dependencies=OWNER)
 def record_listening(track_id: int, body: dict = Body(...)):
+    play_id = body.get("playId")
+    _check_play_id(play_id)
     source, skipped = body.get("source"), body.get("skipped")
     seconds, fraction = body.get("seconds"), body.get("fraction")
+    repeat, reason = body.get("repeatKind"), body.get("reason")
+    pauses, seeks = body.get("pauses", 0), body.get("seeks", 0)
+    background, elapsed = body.get("background", 0), body.get("elapsed", seconds)
     if (source not in ("manual", "mix", "queue") or not isinstance(skipped, bool)
             or type(seconds) not in (int, float) or not 0 <= seconds <= 86400
-            or type(fraction) not in (int, float) or not 0 <= fraction <= 1):
+            or type(fraction) not in (int, float) or not 0 <= fraction <= 1
+            or type(background) not in (int, float) or not 0 <= background <= seconds
+            or type(elapsed) not in (int, float) or not seconds <= elapsed <= 365 * 86400
+            or any(type(n) is not int or not 0 <= n <= 1000000 for n in (pauses, seeks))
+            or repeat not in (None, "none", "auto", "manual")
+            or reason not in (None, "manual", "skip", "end", "exit", "auto", "crossfade")):
         raise HTTPException(400, "Invalid listening event")
+    now = time.time()
     with db() as c:
         if not c.execute("SELECT 1 FROM tracks WHERE id=?", (track_id,)).fetchone():
             raise HTTPException(404, "Track not found")
-        c.execute("""INSERT INTO listening(track_id, ended_at, source, seconds, fraction, skipped)
-                     VALUES(?,?,?,?,?,?)""", (track_id, time.time(), source, seconds, fraction, skipped))
+        # Resuming after pagehide may extend a previously submitted play.
+        c.execute("""INSERT INTO listening(track_id, ended_at, source, seconds, fraction, skipped,
+                       play_id, started_at, repeat_kind, background, pauses, seeks, reason)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(play_id) DO UPDATE SET ended_at=excluded.ended_at,
+                       seconds=excluded.seconds, fraction=excluded.fraction, skipped=excluded.skipped,
+                       background=excluded.background, pauses=excluded.pauses, seeks=excluded.seeks,
+                       reason=excluded.reason
+                     WHERE listening.track_id=excluded.track_id AND excluded.seconds>listening.seconds""",
+                  (track_id, now, source, seconds, fraction, skipped, play_id, now-elapsed, repeat,
+                   background, pauses, seeks, reason))
     return {"ok": True}
 
 
 @app.post("/api/play/{track_id}", dependencies=OWNER)
-def play(track_id: int):
+def play(track_id: int, play_id: str | None = None):
+    _check_play_id(play_id)
     now = time.time()
     with db() as c:
-        r = c.execute("SELECT id FROM tracks WHERE id=?", (track_id,)).fetchone()
-        if not r:
+        if not c.execute("SELECT 1 FROM tracks WHERE id=?", (track_id,)).fetchone():
             raise HTTPException(404, "Track not found")
-        c.execute("UPDATE tracks SET play_count=play_count+1, last_played_at=? WHERE id=?",
-                  (now, track_id))
-        c.execute("INSERT INTO history(track_id,played_at) VALUES(?,?)", (track_id, now))
+        inserted = c.execute("""INSERT INTO history(track_id,played_at,play_id) VALUES(?,?,?)
+                                ON CONFLICT(play_id) DO NOTHING""", (track_id, now, play_id))
+        if inserted.rowcount:
+            c.execute("UPDATE tracks SET play_count=play_count+1, last_played_at=? WHERE id=?",
+                      (now, track_id))
     return {"ok": True}
 
 HISTORY_MAX = 20
@@ -1356,6 +1406,11 @@ def sync_events(request: Request, cid: str, want: str = "controller"):
             while True:
                 try:
                     msg = cq.get(timeout=25)
+                    if not owner and "state" in msg:
+                        # Playback ranges and page visibility belong to the owner's devices.
+                        state = dict(msg["state"])
+                        state.pop("listening", None)
+                        msg = dict(msg, state=state)
                     yield f"data: {json.dumps(msg)}\n\n"
                 except _queue.Empty:
                     yield ": ka\n\n"

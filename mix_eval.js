@@ -1,5 +1,6 @@
 // Same random stream per prediction and variant. Run via mix_eval.py.
 const fs = require('node:fs');
+const {listeningSignal,addMixSignal} = require('./static/listening.js');
 const readline = require('node:readline');
 
 function rng(seed) {
@@ -47,13 +48,19 @@ async function run() {
   const h = JSON.parse((await lines.next()).value);
   const source = fs.readFileSync(__dirname + '/static/mix.js', 'utf8');
   const current = picker(source), equal = source === h.baseline;
-  const variants = {current:current, withoutTime:current, withoutSession:current};
+  const variants = {current, withoutTime:current, withoutSession:current};
   if (!equal) variants.baseline = picker(h.baseline);
   const artists = new Map(h.tracks.map(t => [t.id, t.artist]));
   const result = Object.fromEntries(Object.keys(variants).map(k => [k,metrics()]));
+  const signals = [];
   let index = 0, excluded = 0;
   for await (const line of lines) {
     const frame = JSON.parse(line);
+    for (const e of frame.updates) {
+      const value = listeningSignal(e);
+      if (value != null) addMixSignal(signals, e.track_id, value, e.ended_at);
+    }
+    frame.signals = signals;
     const tracks = h.tracks.filter(t => t.added_at != null && t.added_at <= frame.at)
       .map(t => {
         const s = frame.stats[t.id] || {};

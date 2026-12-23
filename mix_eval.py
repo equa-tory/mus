@@ -36,11 +36,16 @@ def read_snapshot(path):
 
 def frames(plays, listens):
     # Before linked playback IDs existed, played_at is the earliest reliable timestamp.
-    starts = {e['play_id']: e['start'] for e in listens if e.get('play_id')}
-    targets = sorted((dict(p, start=min(p['played_at'], starts.get(p.get('play_id'), p['played_at'])),
-                           end=p['played_at']) for p in plays), key=lambda p: p['start'])
+    linked = {e['play_id']: e for e in listens if e.get('play_id')}
+    targets = []
+    for p in plays:
+        e = linked.get(p.get('play_id'), {})
+        at = p['played_at']
+        targets.append(dict(track_id=p['track_id'], start=min(at, e.get('start', at)),
+                            end=max(at, e.get('ended_at', at))))
+    targets.sort(key=lambda p: p['start'])
     history, feedback = deque(maxlen=LIMIT), deque(maxlen=LIMIT)
-    counts, last, signals = Counter(), {}, {}
+    counts, last = Counter(), {}
     i = j = 0
     recent = []
     for first, target in sessions(targets):
@@ -51,14 +56,11 @@ def frames(plays, listens):
             counts[p['track_id']] += 1
             last[p['track_id']] = p['played_at']
             i += 1
+        updates = []
         while j < len(listens) and listens[j]['ended_at'] < now:
             e = listens[j]
             feedback.appendleft(e)
-            manual = e['source'] == 'manual'
-            if e['skipped'] or e['fraction'] >= .7 or (manual and e['seconds'] >= 15):
-                tid = e['track_id']
-                signals.pop(tid, None)
-                signals[tid] = dict(id=tid, at=e['ended_at'], value=-.85 if e['skipped'] else 1 if manual else .55)
+            updates.append(e)
             j += 1
         stats = {tid: dict(playCount=n, lastPlayedAt=last[tid]) for tid, n in counts.items()}
         for e in feedback:
@@ -67,7 +69,7 @@ def frames(plays, listens):
         if first:
             recent = []
         yield dict(at=now, target=target['track_id'], first=first, stats=stats,
-                   recent=[tid for at, tid in recent[-30:] if at < now], signals=list(signals.values())[-5:])
+                   recent=[tid for at, tid in recent[-30:] if at < now], updates=updates)
         recent.append((now, target['track_id']))
 
 
@@ -77,11 +79,12 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
     tracks, plays, listens = read_snapshot(args.snapshot)
-    reactions, pairs = observations(sorted(listens, key=lambda e: e['start']))
+    reactions, pairs = observations(sorted(listens, key=lambda e: e['start']), plays)
     digest = hashlib.sha256(json.dumps([tracks, plays, listens], sort_keys=True).encode()).hexdigest()
     baseline = subprocess.check_output(['git', 'show', BASE + ':static/mix.js'], cwd=ROOT, text=True)
     header = dict(tracks=tracks, seed=args.seed, baseline=baseline, version=BASE, dataset=digest,
-                  reactions=reactions, repeatedPairs=sum(n >= 2 for n in pairs.values()))
+                  reactions=reactions, repeatedPairs=Counter(f'{src}->{dst}' for (_, src, _, dst), n
+                                                             in pairs.items() if n >= 2))
     with subprocess.Popen(['node', ROOT / 'mix_eval.js'], stdin=subprocess.PIPE, text=True) as proc:
         with proc.stdin:
             print(json.dumps(header), file=proc.stdin)

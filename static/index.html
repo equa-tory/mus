@@ -701,6 +701,7 @@
 
 <script src="mix-visual.js"></script>
 <script src="mix.js"></script>
+<script src="listening.js"></script>
 <script>
 (() => {
 "use strict";
@@ -714,7 +715,7 @@ const S = {
   search:"", listIds:[], historyIds:[],
   queue:[], qgroup:[], order:[], pos:0, shuffle:false, repeat:"off",
   volume:0.9, crossfade:4, playing:false,
-  sleep:null, _xfading:false, _counted:false, _seeking:false, role:null, _ctrlTime:null, _ctrlTimeAt:null,
+  sleep:null, _xfading:false, _seeking:false, role:null, _ctrlTime:null, _ctrlTimeAt:null,
   playlists:[], syncPeers:0, hist:[],
   settings:{authorSep:"/",following:[],tabOrder:[],hiddenTabs:[]}, openAuthor:null, _authors:null,
   auth:{required:false,authed:true}, guest:false, follow:false, live:null, liveOnline:false, _followId:null,
@@ -747,6 +748,7 @@ aud.forEach(a => { a.preload="auto"; a.volume=S.volume;
   a.addEventListener("loadedmetadata", e=>{ if(e.target===cur()) drawTimes(); });
   a.addEventListener("error", onAudioError);
   a.addEventListener("playing", ()=>{ if(a!==cur()) return; _errRun=0;
+    if(listening) listening.started??=Date.now();
     const t=tr(currentId()); if(t&&t.failed){ t.failed=false; markFailed(t.id); } });
 });
 // A track that can't be decoded / is empty / 404s used to leave the player
@@ -1253,10 +1255,7 @@ function updateMixButton(){
 }
 const mixSignals=[];
 function mixSignal(id,value){
-  const i=mixSignals.findIndex(s=>s.id===id);
-  if(i>=0) mixSignals.splice(i,1);
-  mixSignals.push({id,value,at:Date.now()/1000});
-  if(mixSignals.length>5) mixSignals.shift();
+  addMixSignal(mixSignals,id,value,Date.now()/1000);
 }
 function mixPicker(){
   const tracks=Array.from(S.byId.values());
@@ -1376,38 +1375,50 @@ function shufflePlay(ids){
 }
 let _tEpoch=0;
 let listening=null;
-function finishListening(reason){
-  const entry=listening; listening=null;
-  if(!entry||S.guest||S.follow||S.role!=="output") return;
+let listeningHidden=document.hidden;
+function sampleOutput(){
+  if(!listening||S.guest||S.follow||S.role!=="output") return null;
   const a=cur();
-  if(!Number.isFinite(a.duration)||!a.duration||a.error) return;
-  let seconds=0;
-  for(let i=0;i<a.played.length;i++) seconds+=a.played.end(i)-a.played.start(i);
-  const fraction=Math.min(1,seconds/a.duration);
+  if(!Number.isFinite(a.duration)||!a.duration||a.error) return null;
+  return sampleListening(listening,a.played,listeningHidden);
+}
+document.addEventListener("visibilitychange",()=>{
+  sampleOutput();
+  listeningHidden=document.hidden;
+});
+function finishListening(reason){
+  const entry=sampleOutput();
+  listening=null;
+  if(!entry) return;
+  const {seconds,playId,repeatKind,background,pauses,seeks}=entry;
+  const fraction=Math.min(1,seconds/cur().duration);
+  if(!entry.counted && seconds>=Math.min(10,cur().duration*.5)) countPlay(entry);
   const skipped=reason==="skip"&&seconds<30&&fraction<.5;
   if(seconds<.1&&!skipped) return;
   const t=tr(entry.id);
   if(t){
-    if(skipped){
-      t.skippedUntil=Date.now()/1000+3600;
-      mixSignal(t.id,-.85);
-    }else if(fraction>=.7 || (entry.source==="manual"&&seconds>=15)){
-      mixSignal(t.id,t.liked?1.5:entry.source==="manual"?1:.55);
-    }
+    if(skipped) t.skippedUntil=Date.now()/1000+3600;
+    const value=listeningSignal({source:entry.source,skipped,fraction,seconds},t.liked);
+    if(value!=null) mixSignal(t.id,value);
     t.interest=(t.interest||0)+(skipped?-2:fraction*(entry.source==="manual"?2:1));
   }
   fetch("api/listening/"+entry.id,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({source:entry.source,seconds,fraction,skipped})}).catch(()=>{});
+    body:JSON.stringify({source:entry.source,seconds,fraction,skipped,playId,repeatKind,background,
+      pauses,seeks,reason,elapsed:Math.max(seconds,(Date.now()-(entry.started||Date.now()))/1000)})}).catch(()=>{});
 }
-addEventListener("pagehide",()=>finishListening("exit"));
-function transitionTo(id, dur, reason="manual"){
+
+function transitionTo(id, dur, reason="manual", previous=listening?.id){
   if(id==null) return;
   if(S.role==="output"){
-    finishListening(reason);
+    const repeat=id===previous;
+    finishListening(reason==="auto"&&dur>0?"crossfade":reason);
     if(inMix()) fillMix();
-    listening={id,source:isSuggestedTrack()?"mix":reason==="manual"?"manual":"queue"};
+    const intentional=repeat && reason!=="auto";
+    const source=intentional?"manual":isSuggestedTrack()?"mix":reason==="manual"?"manual":"queue";
+    listening=newListening(id,source,repeat?(intentional?"manual":"auto"):"none");
     ensureKeepAlive();
     const inn=oth();
+    S._resumeTime=0;
     inn.src="api/stream/"+id; inn.currentTime=0; inn.volume=0;
     const p=inn.play(); if(p&&p.catch) p.catch(()=>{});
     crossfade(cur(), inn, dur);
@@ -1419,7 +1430,7 @@ function transitionTo(id, dur, reason="manual"){
       const a=cur(); if(a.volume<S.volume*0.8){a._ft=(a._ft||0)+1;a.volume=S.volume;} },
       Math.max(dur,0.1)*1000+500);
   }
-  S.playing=true; S._counted=false; S._xfading=false;
+  S.playing=true; S._xfading=false;
   onTrackChanged(id);
 }
 function onTrackChanged(id){
@@ -1458,27 +1469,33 @@ function setPlaying(want){
     return;
   }
   if(want===S.playing) return;
-  if(!want){ const a=cur(); S.playing=false; fade(a,0,FADE,()=>a.pause()); }
-  else { S.playing=true; ensureKeepAlive(); const p=cur().play(); if(p&&p.catch)p.catch(()=>{}); fade(cur(),S.volume,FADE); }
+  if(!want){ if(listening) listening.pauses++; const a=cur(); S.playing=false; fade(a,0,FADE,()=>a.pause()); }
+  else {
+    if(!listening){ transitionTo(currentId(),FADE,"manual",currentId()); return; }
+    S.playing=true; ensureKeepAlive(); const p=cur().play(); if(p&&p.catch)p.catch(()=>{}); fade(cur(),S.volume,FADE); }
   updatePlay(); markPlayingRow(currentId()); persist(); syncState();
 }
 function togglePlay(){ setPlaying(!S.playing); }
 function nextTrack(){
   if(followLocked()) return;
   if(S.role!=="output"){ sendCmd({name:"next"}); return; }
+  const previous=listening?.id;
   if(inMix() && S.repeat!=="one"){
     // Score the skip before filling the tail, keeping all visible slots intact.
     finishListening("skip");
   }
-  const id=peekNext(); if(id!=null) transitionTo(id,FADE,"skip");
+  const id=peekNext(); if(id!=null) transitionTo(id,FADE,"skip",previous);
 }
 function prevTrack(){
   if(followLocked()) return;
   if(S.role!=="output"){ sendCmd({name:"prev"}); return; }
-  if(cur().currentTime>3){ cur().currentTime=0; return; }
+  if(cur().currentTime>3){
+    if(S.playing) transitionTo(currentId(),FADE); else seekTo(0);
+    return;
+  }
   if(S.pos>0){ S.pos--; transitionTo(currentId(),FADE); }
   else if(S.repeat==="all"){ S.pos=S.order.length-1; transitionTo(currentId(),FADE); }
-  else cur().currentTime=0;
+  else seekTo(0);
 }
 function stopPlay(){ const a=cur(); S.playing=false; fade(a,0,FADE,()=>a.pause()); updatePlay(); markPlayingRow(null); persist(); syncState(); }
 
@@ -1486,8 +1503,10 @@ function onTime(e){
   if(e.target!==cur()) return;
   const a=cur(); drawTimes();
   // count a play once it's actually been "heard"
-  if(!S._counted && a.duration && a.currentTime>=Math.min(10,a.duration*0.5)) countPlay();
   if(S.role!=="output"||S.follow) return;
+  const entry=sampleOutput();
+  if(entry && !entry.counted && entry.seconds>=Math.min(10,a.duration*.5)) countPlay(entry);
+  if(!S.playing||a.seeking||a.paused) return;
   // auto crossfade into next near the end
   if(S.crossfade>0 && !S._xfading && a.duration && a.currentTime>2){
     const remain=a.duration-a.currentTime;
@@ -1501,15 +1520,16 @@ function onTime(e){
 function onEnded(e){
   if(e.target!==cur()) return;
   if(S.role!=="output"||S.follow) return;
-  if(!S._counted) countPlay();
+  const previous=currentId();
   finishListening("end");
   if(S.sleep && S.sleep.endOfTrack){ stopPlay(); clearSleep(); return; }
   const id=peekNext();
-  id==null ? stopPlay() : transitionTo(id,0,"auto");
+  id==null ? stopPlay() : transitionTo(id,0,"auto",previous);
 }
-function countPlay(){
-  S._counted=true; const id=currentId(); if(id==null||S.guest) return;
-  fetch("api/play/"+id,{method:"POST"}).then(refreshSideHistory).catch(()=>{});
+function countPlay(entry){
+  entry.counted=true;
+  const id=entry.id;
+  fetch("api/play/"+id+"?play_id="+entry.playId,{method:"POST",keepalive:true}).then(refreshSideHistory).catch(()=>{});
   const t=tr(id); if(t){ t.playCount=(t.playCount||0)+1; t.lastPlayedAt=Date.now()/1000; t.interest=(t.interest||0)+1;
     if(S.view==="most"||S.view==="history") {/* refresh later */} }
 }
@@ -1739,7 +1759,10 @@ function seekTo(time){
   if(followLocked()) return;
   if(S.role!=="output"){ S._ctrlTime=time; S._ctrlTimeAt=performance.now(); drawTimes(); sendCmd({name:"seek",value:time}); return; }
   const dur=cur().duration||tr(currentId())?.duration||0;
-  if(dur) cur().currentTime=Math.max(0,Math.min(dur,time));
+  if(dur){
+    if(sampleOutput()) listening.seeks++;
+    cur().currentTime=Math.max(0,Math.min(dur,time));
+  }
   persist(); syncState();
 }
 const vol=$("#vol"), barVol=$("#barVol");
@@ -2804,7 +2827,7 @@ if("mediaSession" in navigator){
   ms.setActionHandler("previoustrack",prevTrack); ms.setActionHandler("nexttrack",nextTrack);
   try{ ms.setActionHandler("seekforward",()=>nextTrack()); }catch(e){}
   try{ ms.setActionHandler("seekbackward",()=>prevTrack()); }catch(e){}
-  try{ ms.setActionHandler("seekto",d=>{ if(d.seekTime!=null&&S.role==="output"&&!S.follow) cur().currentTime=d.seekTime; }); }catch(e){}
+  try{ ms.setActionHandler("seekto",d=>{ if(d.seekTime!=null&&S.role==="output"&&!S.follow) seekTo(d.seekTime); }); }catch(e){}
 }
 
 // ---- keyboard (PC / some TV remotes) ----
@@ -2863,10 +2886,15 @@ function posNow(){
   return S._ctrlTime!=null?S._ctrlTime:null;
 }
 function persistPos(){
-  try{ const id=currentId(), t=posNow(); if(id!=null&&t!=null) localStorage.setItem("playerPos",JSON.stringify({id,time:t})); }catch(e){}
+  try{
+    const id=currentId(), time=posNow();
+    if(id==null || time==null) return;
+    const entry=S.role==="output"?sampleOutput():_lastState?.listening;
+    localStorage.setItem("playerPos",JSON.stringify({id,time,listening:entry}));
+  }catch(e){}
 }
 setInterval(()=>{ if(S.playing) persistPos(); },4000);
-addEventListener("pagehide",persistPos);
+addEventListener("pagehide",e=>{ persistPos(); if(!e.persisted) finishListening("exit"); });
 document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="hidden") persistPos(); });
 function persist(){ clearTimeout(pT); pT=setTimeout(()=>{ persistPos();
   try{ localStorage.setItem("player", JSON.stringify({
@@ -2889,7 +2917,7 @@ function restore(){
     // output. Stash it; the sync handshake decides once the role is known,
     // preferring the server's live state over this possibly-stale local copy.
     let pos=null; try{ pos=JSON.parse(localStorage.getItem("playerPos")||"null"); }catch(e){}
-    S._resume={id:d.id, time:(pos&&pos.id===d.id&&pos.time>=0)?pos.time:(d.time||0)};
+    S._resume={id:d.id, listening:pos?.listening, time:(pos&&pos.id===d.id&&pos.time>=0)?pos.time:(d.time||0)};
     S.playing=false; onTrackChanged(d.id); updatePlay();
   }
   _applyingSync=false;
@@ -2922,7 +2950,7 @@ function cmdQueue(){ sendCmd({name:"queue",value:{queue:S.queue,qgroup:qg(),orde
 function currentStatePayload(){
   const id=currentId();
   return { id, queue:S.queue, qgroup:qg(), order:S.order, pos:S.pos, playing:S.playing,
-    time: id!=null?cur().currentTime:0,
+    time: id==null?0:(posNow()??S._resumeTime??0), listening:sampleOutput()||listening,
     shuffle:S.shuffle, repeat:S.repeat, volume:S.volume, crossfade:S.crossfade, sleep:S.sleep };
 }
 function pushState(){
@@ -2968,14 +2996,18 @@ function enforceSingleAudio(){
 // to `time`. Binds the loadedmetadata listener to the captured element, not
 // a fresh cur() lookup, so a role/track change during the async load can't
 // make it seek the wrong <audio>.
-function loadAt(id, time, play){
+function loadAt(id, time, play, saved){
   hardStop();
-  listening={id,source:isSuggestedTrack()?"mix":"queue"};
+  listening=newListening(id,isSuggestedTrack()?"mix":"queue","none",saved);
+  S._resumeTime=time;
   const a=cur();
   a.src="api/stream/"+id; a.volume=S.volume;
-  if(time>0.5) a.addEventListener("loadedmetadata",function once(){
-    a.currentTime=time; a.removeEventListener("loadedmetadata",once); drawTimes(); },{once:true});
-  S._counted=false; S._xfading=false;
+  const entry=listening;
+  if(time>0) a.addEventListener("loadedmetadata",()=>{
+    if(entry!==listening) return;
+    a.currentTime=time; drawTimes();
+  },{once:true});
+  S._xfading=false;
   S.playing=!!play; showPlayer(); onTrackChanged(id);
   if(S.playing){ ensureKeepAlive(); const p=a.play(); if(p&&p.catch)p.catch(()=>{}); }
 }
@@ -3125,11 +3157,15 @@ function setRoleFromServer(output,peers){
       : (_lastState && _lastState.id!=null && S.byId.has(_lastState.id))
       ? {id:_lastState.id, time:_lastState.time||0, playing:!!_lastState.playing}
       : (S._resume && S.byId.has(S._resume.id) ? {id:S._resume.id, time:S._resume.time, playing:false} : null);
+    const local=S._resume?.listening, remote=_lastState?.listening;
+    const newerLocal=local && local.playId===remote?.playId && local.seconds>remote.seconds;
+    const saved=remote?.id===resume?.id && !newerLocal?remote:local;
     S._resume=null;
-    if(resume) loadAt(resume.id, resume.time, resume.playing);
+    if(resume) loadAt(resume.id, resume.time, resume.playing, saved);
     pushState();
     if(_syncBooted) toast("You're now the output device");
   } else if(S.role!=="output" && prevRole==="output"){
+    listening=null; // the new output continues the same play from the shared snapshot
     hardStop();
     stopKeepAlive();
     if(_syncBooted) toast("Switched to Control only");

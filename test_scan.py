@@ -201,6 +201,130 @@ class MixSignals(unittest.TestCase):
                 c.execute("DELETE FROM tracks WHERE id=?", (tid,))
 
 
+class PlaybackData(unittest.TestCase):
+    """Use an independent database, including for backup restore and destructive scan tests."""
+    def setUp(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        folder = tempfile.TemporaryDirectory(dir=TMP)
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.music = self.root / 'music'
+        self.music.mkdir()
+        for patcher in (patch.multiple(app, DATA_DIR=self.root, DB_PATH=self.root/'lib.db'),
+                        patch.object(app.roots, 'roots', return_value=[self.music])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        app.init_db()
+        app.migrate_db()
+
+    def test_one_play_and_feedback_across_outputs_and_page_exit(self):
+        with app.db() as c:
+            c.execute("INSERT INTO tracks(id,path,size) VALUES(1,'one',1)")
+        for _ in range(2):
+            app.play(1, 'unique')
+        first = dict(source='mix', skipped=False, seconds=12, fraction=.12, playId='unique', reason='exit')
+        app.record_listening(1, first)
+        app.record_listening(1, dict(first, seconds=96, elapsed=105, fraction=.96, pauses=2,
+                                     seeks=1, background=81, repeatKind='auto', reason='crossfade'))
+        app.record_listening(1, first)
+        self.assertEqual(q("SELECT play_count FROM tracks"), [(1,)])
+        self.assertEqual(q("SELECT play_id FROM history"), [('unique',)])
+        self.assertEqual(q("SELECT seconds,pauses,seeks,background,reason FROM listening"),
+                         [(96, 2, 1, 81, 'crossfade')])
+        for changes in [dict(background=30), dict(pauses=-1), dict(playId=[]), dict(repeatKind='bad')]:
+            with self.assertRaises(app.HTTPException):
+                app.record_listening(1, dict(first, **changes))
+
+    def test_restore_pre_analysis_backup_and_restart_job(self):
+        import sqlite3
+        old = self.root/'old.db'
+        with app.db() as c:
+            c.execute("INSERT INTO tracks(id,path,size) VALUES(1,'one',1)")
+            c.execute("DROP TABLE audio_analysis")
+            c.execute("DROP TABLE listening")
+            c.execute("DROP INDEX history_play_id")
+            c.execute("ALTER TABLE history DROP COLUMN play_id")
+            c.execute("INSERT INTO history(track_id,played_at) VALUES(1,1)")
+        with app.db() as src, sqlite3.connect(old) as dst:
+            src.backup(dst)
+        app._restore_from(old)
+        self.assertTrue((self.root/'pre-restore.db').exists())
+        self.assertEqual(q("SELECT play_id FROM history"), [(None,)])
+        self.assertEqual(q("SELECT status FROM audio_analysis"), [('pending',)])
+        with app.db() as c:
+            c.execute("UPDATE audio_analysis SET status='running',token='stale'")
+        app.migrate_db()
+        self.assertEqual(q("SELECT status,token FROM audio_analysis"), [('pending', None)])
+
+    def test_failure_isolated_version_change_and_unavailable_analyzer(self):
+        from unittest.mock import patch
+        import audio_analysis as audio
+        def read(path):
+            if path == 'broken':
+                raise ValueError("bad file")
+            return [42]
+        with app.db() as c:
+            c.execute("INSERT INTO tracks(id,path,size) VALUES(1,'broken',1),(2,'good',1)")
+        with patch.dict(audio.ANALYZERS, {}, clear=True):
+            self.assertFalse(audio.process_one(app.db))
+            self.assertEqual(len(app.get_tracks()), 2)
+            audio.ANALYZERS.update(a=('1', read), b=('1', read))
+            app.migrate_db()
+            self.assertTrue(audio.process_one(app.db))
+            self.assertEqual(len(app.get_tracks()), 2)
+            for _ in range(3):
+                self.assertTrue(audio.process_one(app.db))
+            self.assertFalse(audio.process_one(app.db))
+            self.assertEqual(q("SELECT track_id,status,result FROM audio_analysis WHERE analyzer='a' ORDER BY track_id"),
+                             [(1, 'error', None), (2, 'ready', '[42]')])
+            audio.ANALYZERS['a'] = ('2', read)
+            app.migrate_db()
+            self.assertEqual(q("SELECT analyzer,version,status,result FROM audio_analysis WHERE track_id=2 ORDER BY analyzer"),
+                             [('a', '2', 'pending', None), ('b', '1', 'ready', '[42]')])
+
+    def test_stale_job_cannot_overwrite_a_new_version(self):
+        import audio_analysis as audio
+        from unittest.mock import patch
+
+        def upgrade(path):
+            audio.ANALYZERS["test"] = ("2", lambda path: "fresh")
+            app.migrate_db()
+            return "stale"
+
+        with app.db() as c:
+            c.execute("INSERT INTO tracks(id,path,size) VALUES(1,'input',1)")
+        with patch.dict(audio.ANALYZERS, {"test": ("1", upgrade)}, clear=True):
+            app.migrate_db()
+            audio.process_one(app.db)
+            self.assertEqual(q("SELECT version,status,result FROM audio_analysis"), [('2', 'pending', None)])
+            audio.process_one(app.db)
+            self.assertEqual(q("SELECT result FROM audio_analysis"), [('"fresh"',)])
+
+    @unittest.skipUnless(HAVE_FFMPEG, "needs ffmpeg")
+    def test_real_format_job_move_change_and_copy_merge(self):
+        import audio_analysis as audio
+        song = self.music/'a.m4a'
+        make_song(str(song), 5)
+        scan()
+        self.assertTrue(audio.process_one(app.db))
+        ready = q("SELECT status,result FROM audio_analysis")
+        self.assertEqual(ready[0][0], 'ready')
+        self.assertIn('sample_rate', ready[0][1])
+        song = song.rename(self.music/'renamed.m4a')
+        scan()
+        self.assertEqual(q("SELECT status,result FROM audio_analysis"), ready)
+        copy = self.music/'copy.m4a'
+        shutil.copy(song, copy)
+        scan()
+        song.unlink()
+        scan()
+        self.assertEqual(q("SELECT status,result FROM audio_analysis"), ready)
+        make_song(str(copy), 6)
+        scan()
+        self.assertEqual(q("SELECT status,result FROM audio_analysis"), [('pending', None)])
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 

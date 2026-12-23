@@ -189,3 +189,6 @@ data/ytdl/
 data/pre-*.db
 data/plcover/
 data/pull/
+
+# Local history snapshots for chronological My Mix evaluation
+data/mix-eval/
