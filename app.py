@@ -20,6 +20,8 @@ import sqlite3
 import threading
 import subprocess
 from pathlib import Path
+
+from mix_history import LIMIT, apply_history
 from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Body, Request, Depends
@@ -474,27 +476,8 @@ def get_tracks():
         rows = c.execute("SELECT * FROM tracks WHERE missing=0 ORDER BY album_artist, album, track_no, title")
         tracks = [track_dict(r) for r in rows]
         by_id = {t["id"]: t for t in tracks}
-        now = time.time()
-        # Two-week half-life. Limit the history read even after years of use.
-        for table, stamp in (("history", "played_at"), ("listening", "ended_at")):
-            for event in c.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5000"):
-                t = by_id.get(event["track_id"])
-                if not t:
-                    continue
-                age = max(0, now - event[stamp])
-                weight = 1
-                if table == "listening":
-                    if event["skipped"]:
-                        weight = -2
-                        t.setdefault("skippedUntil", event[stamp] + 3600)
-                    else:
-                        weight = event["fraction"] * (2 if event["source"] == "manual" else 1)
-                score = weight * 2 ** (-age / (14 * 86400))
-                t["interest"] = t.get("interest", 0) + score
-                if table == "history":
-                    hour = int(event[stamp] // 3600 % 24)
-                    hours = t.setdefault("hourlyPlays", {})
-                    hours[hour] = hours.get(hour, 0) + score
+        apply_history(by_id, c.execute("SELECT * FROM history ORDER BY id DESC LIMIT ?", (LIMIT,)),
+                      c.execute("SELECT * FROM listening ORDER BY id DESC LIMIT ?", (LIMIT,)), time.time())
         return tracks
 
 # --- Live ALAC -> WAV transcode ---------------------------------------------
