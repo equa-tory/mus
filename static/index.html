@@ -111,6 +111,21 @@
   .btn{border:1px solid var(--line);background:var(--bg2);padding:10px 16px;border-radius:10px;color:var(--text)}
   .btn:hover{border-color:var(--accent-dim)}
   .btn.accent{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}
+  #myMix{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px 16px;
+    width:min(100%,520px);margin:0 auto;padding:18px 0 4px;background:radial-gradient(ellipse closest-side,#e0a85b10,transparent)}
+  #myMix strong{grid-column:1/-1;font-size:16px;letter-spacing:.3px}
+  #myMix svg{width:58px;height:58px;padding:17px;border-radius:50%;fill:var(--bg);
+    background:linear-gradient(145deg,#ffd48b,var(--accent));box-shadow:0 0 0 5px #e0a85b12,0 4px 26px #e0a85b26;
+    transition:transform .2s}
+  #myMix:hover svg{transform:scale(1.06)}
+  #myMix:active svg{transform:scale(.97)}
+  .mix-wave{display:flex;align-items:center;justify-content:space-between;mask-image:linear-gradient(to right,transparent,#000 90%)}
+  .mix-wave:nth-of-type(2){transform:scaleX(-1)}
+  .mix-wave i{width:clamp(2px,.5vw,3px);border-radius:3px;background:var(--accent)}
+  @media(prefers-reduced-motion:no-preference){
+    #myMix.active i{animation:mixPulse .8s ease-in-out infinite alternate}
+    @keyframes mixPulse{from{transform:scaleY(.38)}to{transform:scaleY(1.12)}}
+  }
   .pin-hint{margin:10px;padding:12px;background:var(--bg2);border-radius:10px;color:var(--muted);font-size:13px}
   .pl-index{display:flex;flex-wrap:wrap;gap:10px;padding:8px 8px 0}
   .pl-card{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px;
@@ -682,6 +697,7 @@
   <button id="fab"></button>
   <div id="toast"></div>
 
+<script src="mix.js"></script>
 <script>
 (() => {
 "use strict";
@@ -743,7 +759,7 @@ function onAudioError(e){
   toast("Can’t play “"+(t?t.title:"this track")+"” — skipping");
   if(S.follow||!S.playing) return; // e.g. resumed-on-load track: flag it, but don't start playing something else
   if(++_errRun>=5){ _errRun=0; stopPlay(); return; }
-  const nid=peekNext(); nid==null ? stopPlay() : transitionTo(nid,0);
+  const nid=peekNext(); nid==null ? stopPlay() : transitionTo(nid,0,"auto");
 }
 function markFailed(id){
   const t=tr(id), bad=!!(t&&(t.broken||t.failed));
@@ -810,7 +826,7 @@ function fade(a, to, dur, done){
     clearTimeout(a._fto); a.volume=to; a._fadeTo=undefined; done&&done(); };
   (function step(now){
     if(a._ft!==tok) return;
-    const k=Math.min(1,(now-t0)/(dur*1000));
+    const k=Math.max(0,Math.min(1,(now-t0)/(dur*1000)));
     a.volume=from+(to-from)*k;
     if(k<1) requestAnimationFrame(step); else finish();
   })(performance.now());
@@ -991,6 +1007,14 @@ function render(){
   listEl.innerHTML="";
 
   if(S.view==="home" && !S.search.trim()){
+    if(!S.guest && S.allIds.length){
+      const mix=el("button"); mix.id="myMix";
+      const bars=[4,8,7,10,16,12,6,9,15,23,17,9,5,11,18,14,9,16,29,39,26,13,8,16,22,12,9,16,31,45,34,21,12,19,10];
+      const wave='<span class="mix-wave" aria-hidden="true">'+bars.map((h,i)=>
+        '<i style="height:'+h+'px;animation-delay:-'+((i*37)%140)+'0ms"></i>').join("")+'</span>';
+      mix.innerHTML=wave+'<svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>'+wave+'<strong>My Mix</strong>';
+      mix.onclick=startMix; listEl.appendChild(mix); updateMixButton();
+    }
     const pinned=S.playlists.filter(p=>p.pinned);
     if(pinned.length){
       const title=el("div","section-title"); title.textContent="Pinned playlists";
@@ -1155,6 +1179,76 @@ function renderPlaylistCards(playlists){
   listEl.appendChild(grid);
 }
 
+// Generated slots use the existing synced queue metadata. Manual slots retain their order.
+function inMix(){ return S.qgroup.some(g=>g?.mix); }
+function updateMixButton(){
+  const b=$("#myMix"); if(!b) return;
+  const active=inMix(), playing=active&&S.playing;
+  b.classList.toggle("active",playing);
+  b.querySelector("path").setAttribute("d",playing?"M5 3h5v18H5zM14 3h5v18h-5z":"M6 3Q6 1 8 2L22 11Q23 12 22 13L8 22Q6 23 6 21Z");
+  b.title=(playing?"Pause":active?"Resume":"Play")+" My Mix";
+  b.setAttribute("aria-label",b.title);
+}
+const mixSignals=[];
+function mixSignal(id,value){
+  const i=mixSignals.findIndex(s=>s.id===id);
+  if(i>=0) mixSignals.splice(i,1);
+  mixSignals.push({id,value,at:Date.now()/1000});
+  if(mixSignals.length>5) mixSignals.shift();
+}
+function mixPicker(){
+  const tracks=Array.from(S.byId.values());
+  const context=mixContext(tracks,S.playlists,mixSignals,Date.now()/1000,
+    artist=>authorNames(artist).map(authorKey).filter(k=>k!=="unknown artist"));
+  return (recent,first=false)=>pickMixTrack(tracks,S.playlists,recent,first,Math.random,context);
+}
+function startMix(){
+  if(followLocked()) return;
+  if(inMix()){ togglePlay(); return; }
+  const first=mixPicker()([currentId()].filter(Boolean),true);
+  if(!first){ toast("No playable tracks"); return; }
+  S.shuffle=false; syncShuffleUI();
+  S.queue=[first.id]; S.qgroup=[{mix:true}]; buildOrder(0);
+  fillMix();
+  showPlayer(); transitionTo(first.id,FADE);
+  if(S.role!=="output") cmdPlayTrack();
+}
+// Keep manual songs and the played prefix. Only replace automatic slots.
+function refreshSuggestions(){
+  if(!inMix()||S.role!=="output") return;
+  const pick=mixPicker(), recent=S.order.slice(0,S.pos+1).map(i=>S.queue[i]);
+  const tail=S.order.slice(S.pos+1);
+  for(const i of tail) if(!S.qgroup[i]?.mix) recent.push(S.queue[i]);
+  for(const i of tail){
+    if(!S.qgroup[i]?.mix) continue;
+    const t=pick(recent);
+    if(!t) break;
+    S.queue[i]=t.id; recent.push(t.id);
+  }
+}
+function fillMix(){
+  if(!inMix()) return;
+  // Bound the synced queue even when a mix runs overnight.
+  if(S.pos>40){
+    const keep=S.order.slice(S.pos-30);
+    S.queue=keep.map(i=>S.queue[i]); S.qgroup=keep.map(i=>S.qgroup[i]);
+    S.order=[...S.queue.keys()]; S.pos=30;
+  }
+  if(S.order.length-S.pos>=4) return;
+  const recent=S.order.map(i=>S.queue[i]);
+  const pick=mixPicker();
+  const limit=Math.min(4,S.allIds.filter(id=>!tr(id).failed&&!tr(id).broken).length);
+  while(S.order.length-S.pos<limit){
+    const t=pick(recent);
+    if(!t) break;
+    S.order.push(S.queue.length); S.queue.push(t.id); S.qgroup.push({mix:true}); recent.push(t.id);
+  }
+}
+function prioritizeManual(){
+  if(!inMix()) return;
+  const tail=S.order.slice(S.pos+1);
+  S.order.splice(S.pos+1,tail.length,...tail.filter(i=>!S.qgroup[i]?.mix),...tail.filter(i=>S.qgroup[i]?.mix));
+}
 // ---- queue / order ----
 function currentId(){ return S.queue.length ? S.queue[S.order[S.pos]] : null; }
 function buildOrder(start){
@@ -1187,12 +1281,16 @@ function clearQueue(){
   const id=currentId();
   if(id==null) return;
   S.queue=[id]; S.qgroup=[null]; S.order=[0]; S.pos=0;
-  renderQueue(); persist(); toast("Queue cleared");
+  updateMixButton(); renderQueue(); persist(); toast("Queue cleared");
   if(S.role==="output") syncState(); else cmdQueue();
 }
 function peekNext(){           // id of next track or null, advancing pos only if real
   if(!S.queue.length) return null;
   if(S.repeat==="one") return currentId();
+  if(inMix() && S.pos===S.order.length-1){
+    fillMix();
+    if(S.pos===S.order.length-1 && !tr(currentId())?.failed) return currentId();
+  }
   if(S.pos < S.order.length-1){ S.pos++; return currentId(); }
   if(S.repeat==="all"){ S.pos=0; return currentId(); }
   return null;
@@ -1214,9 +1312,38 @@ function shufflePlay(ids){
   persist();
 }
 let _tEpoch=0;
-function transitionTo(id, dur){
+let listening=null;
+function finishListening(reason){
+  const entry=listening; listening=null;
+  if(!entry||S.guest||S.follow||S.role!=="output") return;
+  const a=cur();
+  if(!Number.isFinite(a.duration)||!a.duration||a.error) return;
+  let seconds=0;
+  for(let i=0;i<a.played.length;i++) seconds+=a.played.end(i)-a.played.start(i);
+  const fraction=Math.min(1,seconds/a.duration);
+  const skipped=reason==="skip"&&seconds<30&&fraction<.5;
+  if(seconds<.1&&!skipped) return;
+  const t=tr(entry.id);
+  if(t){
+    if(skipped){
+      t.skippedUntil=Date.now()/1000+3600;
+      mixSignal(t.id,-.85);
+    }else if(fraction>=.7 || (entry.source==="manual"&&seconds>=15)){
+      mixSignal(t.id,t.liked?1.5:entry.source==="manual"?1:.55);
+    }
+    t.interest=(t.interest||0)+(skipped?-2:fraction*(entry.source==="manual"?2:1));
+  }
+  fetch("api/listening/"+entry.id,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({source:entry.source,seconds,fraction,skipped})}).catch(()=>{});
+  return skipped;
+}
+addEventListener("pagehide",()=>finishListening("exit"));
+function transitionTo(id, dur, reason="manual"){
   if(id==null) return;
   if(S.role==="output"){
+    finishListening(reason);
+    if(inMix()) fillMix();
+    listening={id,source:S.qgroup[S.order[S.pos]]?.mix?"mix":reason==="manual"?"manual":"queue"};
     ensureKeepAlive();
     const inn=oth();
     inn.src="api/stream/"+id; inn.currentTime=0; inn.volume=0;
@@ -1277,7 +1404,10 @@ function togglePlay(){ setPlaying(!S.playing); }
 function nextTrack(){
   if(followLocked()) return;
   if(S.role!=="output"){ sendCmd({name:"next"}); return; }
-  const id=peekNext(); if(id!=null) transitionTo(id,FADE);
+  if(inMix() && S.repeat!=="one"){
+    if(finishListening("skip")) refreshSuggestions();
+  }
+  const id=peekNext(); if(id!=null) transitionTo(id,FADE,"skip");
 }
 function prevTrack(){
   if(followLocked()) return;
@@ -1300,7 +1430,7 @@ function onTime(e){
     const remain=a.duration-a.currentTime;
     if(remain<=S.crossfade && !(S.sleep&&S.sleep.endOfTrack)){
       const savedPos=S.pos, savedOrder=S.order; const id=peekNext();
-      if(id!=null){ S._xfading=true; transitionTo(id,S.crossfade); }
+      if(id!=null){ S._xfading=true; transitionTo(id,S.crossfade,"auto"); }
       else { S.pos=savedPos; S.order=savedOrder; }
     }
   }
@@ -1309,14 +1439,15 @@ function onEnded(e){
   if(e.target!==cur()) return;
   if(S.role!=="output"||S.follow) return;
   if(!S._counted) countPlay();
+  finishListening("end");
   if(S.sleep && S.sleep.endOfTrack){ stopPlay(); clearSleep(); return; }
   const id=peekNext();
-  id==null ? stopPlay() : transitionTo(id,0);
+  id==null ? stopPlay() : transitionTo(id,0,"auto");
 }
 function countPlay(){
   S._counted=true; const id=currentId(); if(id==null||S.guest) return;
   fetch("api/play/"+id,{method:"POST"}).then(refreshSideHistory).catch(()=>{});
-  const t=tr(id); if(t){ t.playCount=(t.playCount||0)+1; t.lastPlayedAt=Date.now()/1000;
+  const t=tr(id); if(t){ t.playCount=(t.playCount||0)+1; t.lastPlayedAt=Date.now()/1000; t.interest=(t.interest||0)+1;
     if(S.view==="most"||S.view==="history") {/* refresh later */} }
 }
 
@@ -1332,6 +1463,7 @@ function drawTimes(){
   $("#barFill").style.width=(frac*100)+"%";
 }
 function updatePlay(){
+  updateMixButton();
   const i=S.playing?"⏸":"▶";
   $("#barPlay").textContent=i; $("#npPlay").textContent=i;
   if("mediaSession" in navigator)
@@ -1352,10 +1484,17 @@ function markPlayingRow(id){
 }
 
 // ---- likes ----
+function applyLikeSignal(id,liked){
+  if(id!==currentId()) return;
+  mixSignal(id,liked?1.5:0);
+  if(inMix()&&S.role==="output"){
+    refreshSuggestions(); renderQueue(); persist(); syncState();
+  }
+}
 async function toggleLike(id){
   if(denyGuest()) return;
   const r=await fetch("api/like/"+id,{method:"POST"}); const {liked}=await r.json();
-  tr(id).liked=liked;
+  tr(id).liked=liked; applyLikeSignal(id,liked);
   const row=listEl.querySelector('.row[data-id="'+id+'"] .like');
   if(row){ row.classList.toggle("on",liked); row.textContent=liked?"♥":"♡"; }
   if(id===currentId()){
@@ -1650,7 +1789,7 @@ function fillQueue(body,withHistory){
     it.onclick=e=>{ if(e.target===x) return; jump(); };
     ctx(it,id,jump);
     const grp=S.qgroup[real];
-    if(grp){
+    if(grp&&!grp.mix){
       if(!box||boxG!==grp.g){
         boxG=grp.g; box=el("div","qgroup");
         let left=0; S.order.forEach((r2,slot)=>{ if(slot>S.pos&&S.qgroup[r2]&&S.qgroup[r2].g===grp.g) left++; });
@@ -1665,7 +1804,7 @@ function fillQueue(body,withHistory){
   if(!body.children.length){
     body.innerHTML='<div class="empty" style="min-height:120px"><p>Queue is empty.</p></div>'; }
 }
-function renderQueue(forceCur){ fillQueueKeep($("#queueBody"),$("#queuePanel").classList.contains("open")&&!forceCur); fillQueue($("#queuePopBody")); fillSideQueue(!!forceCur); }
+function renderQueue(forceCur){ updateMixButton(); fillQueueKeep($("#queueBody"),$("#queuePanel").classList.contains("open")&&!forceCur); fillQueue($("#queuePopBody")); fillSideQueue(!!forceCur); }
 // the full-screen queue shows the same history + now playing + up next as the side panel; re-rendering keeps what you're looking at
 function fillQueueKeep(body,keep){
   const top=body.scrollTop, c0=body.querySelector(".qitem.cur"), rel=c0?c0.offsetTop-top:null;
@@ -1840,7 +1979,7 @@ function addQueueMany(ids,label){
   if(!S.queue.length){ playFrom(ids,0); return; }
   const base=S.queue.length;
   qSplice(base,ids,newGroup(label)); S.order.push(...ids.map((_,k)=>base+k));
-  renderQueue(); toast("Added to queue: "+label+" ("+ids.length+")");
+  prioritizeManual(); renderQueue(); toast("Added to queue: "+label+" ("+ids.length+")");
   if(S.role==="output") syncState(); else cmdQueue();
 }
 // play `id` immediately, slotted in right after the current position (used for history rows)
@@ -1860,7 +1999,7 @@ function addQueue(id){
   if(!S.queue.length){ S.queue=[id]; S.qgroup=[null]; buildOrder(0); showPlayer(); transitionTo(id,FADE);
     if(S.role!=="output") cmdPlayTrack();
     return; }
-  qSplice(S.queue.length,[id],null); S.order.push(S.queue.length-1); renderQueue(); toast("Added to queue");
+  qSplice(S.queue.length,[id],null); S.order.push(S.queue.length-1); prioritizeManual(); renderQueue(); toast("Added to queue");
   if(S.role==="output") syncState(); else cmdQueue();
 }
 async function addToPlaylist(pid,tid){
@@ -2768,6 +2907,7 @@ function enforceSingleAudio(){
 // make it seek the wrong <audio>.
 function loadAt(id, time, play){
   hardStop();
+  listening={id,source:S.qgroup[S.order[S.pos]]?.mix?"mix":"queue"};
   const a=cur();
   a.src="api/stream/"+id; a.volume=S.volume;
   if(time>0.5) a.addEventListener("loadedmetadata",function once(){
@@ -2799,7 +2939,7 @@ function applyState(st){
     if(Array.isArray(st.queue)){ S.queue=st.queue; S.qgroup=qgFrom(st.qgroup,st.queue.length); }
     if(Array.isArray(st.order)) S.order=st.order;
     if(typeof st.pos==="number") S.pos=st.pos;
-    if(st.id!=null && S.queue.length){
+    if(st.id!=null && S.queue.length && currentId()!==st.id){
       const realIdx=S.queue.indexOf(st.id);
       if(realIdx!==-1){ const slot=S.order.indexOf(realIdx); if(slot!==-1) S.pos=slot; }
     }
@@ -2840,7 +2980,7 @@ function applyCmd(cmd){
   if(cmd.name==="like"){
     const v=cmd.value; if(!v||v.id==null) return;
     const t=tr(v.id); if(t) t.liked=!!v.liked;
-    const liked=!!v.liked;
+    const liked=!!v.liked; applyLikeSignal(v.id,liked);
     const row=listEl.querySelector('.row[data-id="'+v.id+'"] .like');
     if(row){ row.classList.toggle("on",liked); row.textContent=liked?"♥":"♡"; }
     if(v.id===currentId()){
@@ -3014,7 +3154,7 @@ function followApply(st){
     if(Array.isArray(st.queue)){ S.queue=st.queue; S.qgroup=qgFrom(st.qgroup,st.queue.length); }
     if(Array.isArray(st.order)) S.order=st.order;
     if(typeof st.pos==="number") S.pos=st.pos;
-    const realIdx=S.queue.indexOf(id);
+    const realIdx=currentId()===id?-1:S.queue.indexOf(id);
     if(realIdx!==-1){ const slot=S.order.indexOf(realIdx); if(slot!==-1) S.pos=slot; }
     const time=st.time||0, a=cur();
     if(id!==S._followId){

@@ -165,6 +165,42 @@ class AddedDate(unittest.TestCase):
             c.execute("DELETE FROM tracks WHERE path LIKE '/x/%'")
 
 
+class MixSignals(unittest.TestCase):
+    def test_hourly_history_uses_utc_and_decays(self):
+        from unittest.mock import patch
+        now = 20000 * 86400 + 3600
+        with app.db() as c:
+            tid = c.execute("INSERT INTO tracks(path,title,size) VALUES('hours-test','Hours',1)").lastrowid
+            c.executemany("INSERT INTO history(track_id,played_at) VALUES(?,?)",
+                          [(tid, now), (tid, now - 14 * 86400)])
+        try:
+            with patch.object(app.time, "time", return_value=now):
+                track = next(t for t in app.get_tracks() if t["id"] == tid)
+            self.assertEqual(track["hourlyPlays"], {1: 1.5})
+        finally:
+            with app.db() as c:
+                c.execute("DELETE FROM tracks WHERE id=?", (tid,))
+
+    def test_feedback_survives_reload_without_counting_an_extra_play(self):
+        with app.db() as c:
+            tid = c.execute("INSERT INTO tracks(path,title,size) VALUES('mix-test','Mix',1)").lastrowid
+        try:
+            def read():
+                return next(t for t in app.get_tracks() if t["id"] == tid)
+            app.record_listening(tid, dict(source="manual", seconds=90, fraction=.9, skipped=False))
+            self.assertAlmostEqual(read()["interest"], 1.8, places=3)
+            app.record_listening(tid, dict(source="mix", seconds=3, fraction=.03, skipped=True))
+            track = read()
+            self.assertLess(track["interest"], 0)
+            self.assertGreater(track["skippedUntil"], 0)
+            self.assertEqual(track["playCount"], 0)
+            with self.assertRaises(app.HTTPException):
+                app.record_listening(tid, dict(source="mix", seconds=1, fraction=2, skipped=False))
+        finally:
+            with app.db() as c:
+                c.execute("DELETE FROM tracks WHERE id=?", (tid,))
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 

@@ -162,6 +162,11 @@ def init_db():
 def migrate_db():
     """Columns added after the first release (also needed after restoring an older backup)."""
     with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS listening (
+            id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            ended_at REAL NOT NULL, source TEXT NOT NULL, seconds REAL NOT NULL,
+            fraction REAL NOT NULL, skipped INTEGER NOT NULL
+        )""")
         if "pinned" not in {r[1] for r in c.execute("PRAGMA table_info(playlists)")}:
             c.execute("ALTER TABLE playlists ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in c.execute("PRAGMA table_info(tracks)")}
@@ -414,6 +419,7 @@ def _scan_worker():
                     (g["liked"] or 0, g["play_count"] or 0, g["last_played_at"], g["last_played_at"],
                      g["added_at"], g["added_at"], sid))
                 cur.execute("UPDATE OR IGNORE playlist_tracks SET track_id=? WHERE track_id=?", (sid, g["id"]))
+                cur.execute("UPDATE listening SET track_id=? WHERE track_id=?", (sid, g["id"]))
                 cur.execute("UPDATE history SET track_id=? WHERE track_id=?", (sid, g["id"]))
                 if g["art_ext"]:
                     (ART_DIR / f"{g['id']}{g['art_ext']}").unlink(missing_ok=True)
@@ -466,7 +472,30 @@ def track_dict(r: sqlite3.Row):
 def get_tracks():
     with db() as c:
         rows = c.execute("SELECT * FROM tracks WHERE missing=0 ORDER BY album_artist, album, track_no, title")
-        return [track_dict(r) for r in rows]
+        tracks = [track_dict(r) for r in rows]
+        by_id = {t["id"]: t for t in tracks}
+        now = time.time()
+        # Two-week half-life. Limit the history read even after years of use.
+        for table, stamp in (("history", "played_at"), ("listening", "ended_at")):
+            for event in c.execute(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 5000"):
+                t = by_id.get(event["track_id"])
+                if not t:
+                    continue
+                age = max(0, now - event[stamp])
+                weight = 1
+                if table == "listening":
+                    if event["skipped"]:
+                        weight = -2
+                        t.setdefault("skippedUntil", event[stamp] + 3600)
+                    else:
+                        weight = event["fraction"] * (2 if event["source"] == "manual" else 1)
+                score = weight * 2 ** (-age / (14 * 86400))
+                t["interest"] = t.get("interest", 0) + score
+                if table == "history":
+                    hour = int(event[stamp] // 3600 % 24)
+                    hours = t.setdefault("hourlyPlays", {})
+                    hours[hour] = hours.get(hour, 0) + score
+        return tracks
 
 # --- Live ALAC -> WAV transcode ---------------------------------------------
 # Browsers (Chrome/Firefox) can't decode Apple Lossless. We serve those files as
@@ -1096,6 +1125,22 @@ def like(track_id: int):
         new = 0 if r["liked"] else 1
         c.execute("UPDATE tracks SET liked=? WHERE id=?", (new, track_id))
     return {"liked": bool(new)}
+
+@app.post("/api/listening/{track_id}", dependencies=OWNER)
+def record_listening(track_id: int, body: dict = Body(...)):
+    source, skipped = body.get("source"), body.get("skipped")
+    seconds, fraction = body.get("seconds"), body.get("fraction")
+    if (source not in ("manual", "mix", "queue") or not isinstance(skipped, bool)
+            or type(seconds) not in (int, float) or not 0 <= seconds <= 86400
+            or type(fraction) not in (int, float) or not 0 <= fraction <= 1):
+        raise HTTPException(400, "Invalid listening event")
+    with db() as c:
+        if not c.execute("SELECT 1 FROM tracks WHERE id=?", (track_id,)).fetchone():
+            raise HTTPException(404, "Track not found")
+        c.execute("""INSERT INTO listening(track_id, ended_at, source, seconds, fraction, skipped)
+                     VALUES(?,?,?,?,?,?)""", (track_id, time.time(), source, seconds, fraction, skipped))
+    return {"ok": True}
+
 
 @app.post("/api/play/{track_id}", dependencies=OWNER)
 def play(track_id: int):
