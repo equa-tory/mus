@@ -56,7 +56,7 @@ The **Authors** tab groups tracks by artist. If one artist field holds several n
 
 ## Download music from YouTube
 
-⚙ Settings → **Download music → Download from YouTube…** (owner only). Save a playlist link, press **Fetch list**, and every song gets a status: *new*, *in folder* / *downloaded* (already saved), *in library* (mus already has it), *skipped* or *unavailable*. Tick the songs you want and press **Download**; or tick many and press **Skip selected** to hide them for good (shift-click selects a range, "Select all new", and a from–to position range help with long playlists; **Un-skip** brings them back).
+⚙ Settings → **Download music → Download from YouTube…** (owner only). Save a playlist or individual video link, press **Fetch list**, and every song gets a status: *new*, *in folder* / *downloaded* (already saved), *in library* (mus already has it), *skipped* or *unavailable*. Tick the songs you want and press **Download**; or tick many and press **Skip selected** to hide them for good (shift-click selects a range, "Select all new", and a from–to position range help with long playlists; **Un-skip** brings them back).
 
 The comparison with your library is by name and deliberately forgiving: a library title that appears inside the YouTube title counts as *in library* when one of that track's artists also appears in the title or channel, and as *maybe in library* (its own filter, with the matched track shown as `≈ Artist - Title`) when only the title lines up. Your own **Skip** marks beat the "maybe" guess.
 
@@ -66,8 +66,7 @@ YouTube needs your login cookies to allow downloads: the dialog accepts JSON exp
 
 If downloads work in a terminal but fail with HTTP 503 or timeouts in the service,
 check its network route: systemd does not inherit your shell's proxy variables.
-Set `MUS_DOWNLOAD_PROXY` in `.env` or the service environment, or put the proxy URL
-(for example `http://127.0.0.1:1080`) in `data/ytdl/proxy.txt`. The file is git-ignored
-and read for every playlist fetch, cookie check, and download. Without either
-setting, downloads use the inherited proxy environment.
+Use **Download proxy** in the download dialog: choose HTTP or SOCKS5 and enter a server address such as `127.0.0.1:1081` (HTTP) or `127.0.0.1:1080` (SOCKS5). Save an empty address for a direct connection. The saved setting in `data/ytdl/proxy.txt` takes precedence over `MUS_DOWNLOAD_PROXY` and applies to fetching, cookie checks, downloads and updates.
 
+
+Keyboard playback controls work when buttons or sliders have focus: **Space** pauses/resumes, **Left/Right** seeks 10 seconds, **Ctrl+Left/Right** changes tracks, and **Up/Down** changes volume by 5 percentage points. Text fields keep normal typing behavior.

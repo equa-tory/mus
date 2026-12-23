@@ -86,11 +86,17 @@ class DownloadNetworkTests(Scratch):
             self.assertEqual(env[key], "http://127.0.0.1:1080")
         self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
         with mock.patch.dict(os.environ, {"MUS_DOWNLOAD_PROXY": "http://proxy.test:8080"}, clear=True):
+            self.assertEqual(ytdl._env()["https_proxy"], "http://127.0.0.1:1080")
+            ytdl.set_proxy("")
+            self.assertNotIn("https_proxy", ytdl._env())
+            self.assertEqual(ytdl._proxy_args(), ["--proxy", ""])
+            (ytdl.ytdl_dir() / "proxy.txt").unlink()
             self.assertEqual(ytdl._env()["https_proxy"], "http://proxy.test:8080")
 
     def test_missing_proxy_file_preserves_environment(self):
         with mock.patch.dict(os.environ, {"https_proxy": "http://proxy.test:8080", "PATH": "/bin"}, clear=True):
             env = ytdl._env()
+            self.assertEqual(ytdl._proxy_args(), [])
         self.assertEqual(env["https_proxy"], "http://proxy.test:8080")
         self.assertEqual(env["PATH"], "/bin")
 
@@ -181,6 +187,20 @@ class RetagTests(Scratch):
         self.assertFalse(ytdl.retag(str(self.dl / "missing.m4a"), {"title": "x"}))
         (self.dl / "a.opus").write_bytes(b"x")
         self.assertFalse(ytdl.retag(str(self.dl / "a.opus"), {"title": "x"}))
+
+
+class ProxyTests(Scratch):
+    def test_proxy_roundtrip_and_validation(self):
+        for url in ("http://127.0.0.1:1081", "socks5://127.0.0.1:1080", ""):
+            with self.subTest(url=url):
+                self.assertEqual(ytdl.set_proxy(url), {"url": url})
+                self.assertEqual(ytdl._proxy_args(), ["--proxy", url])
+                with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://wrong:1"}):
+                    self.assertEqual(ytdl._env().get("HTTPS_PROXY", ""), url)
+        for url in ("127.0.0.1:1080", "file:///tmp/x", "http://x:bad", "http://x:99999", "http://x:80/path", 123):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                ytdl.set_proxy(url)
+        self.assertEqual(ytdl.proxy_info(), {"url": ""})
 
 
 class CookieTests(Scratch):

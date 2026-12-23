@@ -111,6 +111,7 @@
   .btn{border:1px solid var(--line);background:var(--bg2);padding:10px 16px;border-radius:10px;color:var(--text)}
   .btn:hover{border-color:var(--accent-dim)}
   .btn.accent{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}
+  .pin-hint{margin:10px;padding:12px;background:var(--bg2);border-radius:10px;color:var(--muted);font-size:13px}
   .pl-index{display:flex;flex-wrap:wrap;gap:10px;padding:8px 8px 0}
   .pl-card{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px;
     width:calc(50% - 5px);cursor:pointer}
@@ -120,6 +121,14 @@
   .pl-card .more{position:absolute;top:6px;right:6px;width:30px;height:30px;color:var(--muted);font-size:18px;line-height:1;border-radius:8px}
   .pl-card .more:hover{background:var(--bg3);color:var(--text)}
   .pl-card{display:flex;align-items:center;gap:12px}
+  .home .pl-card{flex:1 1 calc(50% - 5px);min-width:min(100%,310px)}
+  .home .pl-card .nm{padding-right:0}
+  .home .pl-card .more{position:static;flex:none;width:36px;height:40px;margin:0 -6px}
+  .home .pl-card .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pl-play{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:50%;
+    background:var(--accent);color:var(--bg)}
+  .pl-play:hover{filter:brightness(1.12)}
+  .pl-play:active{transform:scale(.94)}
   .pl-card .pt{min-width:0;flex:1}
   .plart{width:54px;height:54px;border-radius:10px;background:var(--bg3);position:relative;overflow:hidden;flex:none;
     display:grid;place-items:center;color:var(--muted2);font-size:22px;font-weight:600}
@@ -326,6 +335,7 @@
     header.searching #search{display:block;order:1;flex:1}
     /* lists fill from the bottom up: first item sits at the thumb, scrolling up reveals the rest */
     main{display:flex;flex-direction:column-reverse}
+    main.home{flex-direction:column}
     main>*{flex:none}
     header.searching nav,header.searching #scanBtn,header.searching #settingsBtn,header.searching #authBtn{display:none!important}
   }
@@ -456,7 +466,15 @@
     #bar .ctrl button{width:36px;height:36px}
     #barArt{width:56px;height:56px}
     #barAdd,#barSleep,#barRole,#barQueue,#barMore,#barLike{width:30px}
-    input.bar-vol{display:none}
+  }
+  .bar-volume,.volume-panel{display:contents}
+  @media(min-width:641px) and (width < 1200px){
+    .bar-volume{display:flex;position:relative;flex:none}
+    .volume-panel{display:none;position:absolute;z-index:41;bottom:100%;left:50%;transform:translateX(-50%);
+      width:40px;height:148px;background:var(--bg3);border:1px solid var(--line);border-radius:12px;
+      box-shadow:0 6px 20px rgba(0,0,0,.45);cursor:default}
+    .bar-volume:is(:hover,:has(:focus-visible),:has(:active)) .volume-panel{display:grid;place-items:center}
+    .volume-panel input.bar-vol{position:absolute;width:120px;margin:0;transform:rotate(-90deg)}
   }
   @media(min-width:1200px){
     #bar{grid-template-columns:minmax(0,1fr) minmax(0,56%) minmax(0,1fr)}
@@ -465,6 +483,10 @@
   @media(min-width:1500px){ #bar{grid-template-columns:minmax(0,1fr) minmax(0,62%) minmax(0,1fr)} }
 
   /* ---- queue labels / history rows (side-panel queue) ---- */
+  #dlProxyType{width:auto}
+  #dlProxy{width:auto;flex:1;min-width:120px}
+  .artist-link{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+  .artist-link:hover{text-decoration:underline;color:var(--accent)}
   .qlabel{padding:12px 12px 4px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted2)}
   .qlabel-next{display:flex;align-items:center;justify-content:space-between;gap:12px}
   .queue-clear{flex-shrink:0;border:0;background:none;color:var(--muted2);font:inherit;cursor:pointer;padding:6px 0 6px 8px}
@@ -573,8 +595,12 @@
         <button id="barLike" title="Like">♡</button>
         <button id="barAdd" title="Add to playlist">+</button>
         <button id="barSleep" title="Sleep timer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10.5" r="7"/><path d="M10 6.5v4l2.6 1.6M7.5 2h5"/></svg></button>
-        <button id="barRole" title="Output">🔊</button>
-        <input id="barVol" class="bar-vol" type="range" min="0" max="100" step="0.1" value="95" aria-label="Volume">
+        <div class="bar-volume">
+          <button id="barRole" title="Output">🔊</button>
+          <div class="volume-panel">
+            <input id="barVol" class="bar-vol" type="range" min="0" max="100" step="0.1" value="95" aria-label="Volume">
+          </div>
+        </div>
         <button id="barQueue" title="Queue">☰</button>
         <button id="barMore" title="More">⋯</button>
       </div>
@@ -665,7 +691,7 @@ const fmt = s => { if(!isFinite(s)||s<0) s=0; s=Math.floor(s); return Math.floor
 
 // ---- state ----
 const S = {
-  byId:new Map(), allIds:[], view:"library", openPlaylist:null,
+  byId:new Map(), allIds:[], view:"library", openPlaylist:null, playlistParent:"playlists",
   search:"", listIds:[], historyIds:[],
   queue:[], qgroup:[], order:[], pos:0, shuffle:false, repeat:"off",
   volume:0.9, crossfade:4, playing:false,
@@ -674,7 +700,7 @@ const S = {
   settings:{authorSep:"/",following:[],tabOrder:[],hiddenTabs:[]}, openAuthor:null, _authors:null,
   auth:{required:false,authed:true}, guest:false, follow:false, live:null, liveOnline:false, _followId:null,
 };
-const TABS = [["library","Library"],["authors","Authors"],["recent","Recently added"],["liked","Liked"],
+const TABS = [["home","Home"],["library","Library"],["authors","Authors"],["recent","Recently added"],["liked","Liked"],
               ["most","Most played"],["history","History"],["playlists","Playlists"]];
 // top tabs in the saved order (S.settings.tabOrder, shared by every device); unknown/missing ones fixed up
 function orderedTabs(all){
@@ -823,6 +849,7 @@ async function loadSettings(){
 setInterval(()=>{ if(!document.hidden) loadSettings(); },15000);
 async function loadPlaylists(){
   S.playlists = await (await fetch("api/playlists")).json();
+  if(S.openPlaylist) S.openPlaylist=S.playlists.find(p=>p.id===S.openPlaylist.id)||S.openPlaylist;
 }
 
 // ---- view list ----
@@ -901,12 +928,24 @@ async function toggleFollow(key){
   const st=listEl.scrollTop; render(); listEl.scrollTop=st;
   toast((on?"Following “":"Unfollowed “")+(a?a.name:key)+"”");
 }
-function openAuthor(key){ S.openAuthor=key; S.view="author"; S.search=""; $("#search").value=""; render(); listEl.scrollTop=0; }
+function artistLinks(node,artist,album=""){
+  node.replaceChildren();
+  authorNames(artist).forEach((name,i)=>{
+    if(i) node.append(document.createTextNode(" / "));
+    const b=el("button","artist-link"); b.type="button"; b.textContent=name;
+    b.onclick=e=>{e.stopPropagation();openAuthor(authorKey(name));if(!sideActive()) collapse();};
+    node.appendChild(b);
+  });
+  if(album) node.append(document.createTextNode(" · "+album));
+}
+
+function openAuthor(key){ S.openPlaylist=null; S.openAuthor=key; S.view="author"; S.search=""; $("#search").value=""; render(); listEl.scrollTop=0; }
 
 function viewIds(){
   let ids;
   switch(S.view){
     case "author": { const a=authors().get(S.openAuthor); ids=a?a.ids.slice():[]; break; }
+    case "home":
     case "recent": ids=[...S.allIds].sort((a,b)=>(tr(b).addedAt||0)-(tr(a).addedAt||0)||b-a); break;
     case "liked":  ids=S.allIds.filter(id=>tr(id).liked); break;
     case "most":   ids=S.allIds.filter(id=>tr(id).playCount>0)
@@ -929,6 +968,7 @@ function viewIds(){
 // ---- rendering ----
 const listEl=$("#list");
 function render(){
+  listEl.classList.toggle("home",S.view==="home");
   $("#searchBtn").classList.toggle("on",!!S.search);
   // tabs
   const nav=$("#tabs"), tabs=orderedTabs(), tkey=tabs.map(t=>t[0]).join();
@@ -940,7 +980,7 @@ function render(){
         listEl.scrollTop=0; };
       nav.appendChild(b); });
   }
-  [...nav.children].forEach(b=>b.classList.toggle("active", b.dataset.view===S.view && !S.openPlaylist || (S.view==="playlist"&&b.dataset.view==="playlists") || (S.view==="author"&&b.dataset.view==="authors")));
+  [...nav.children].forEach(b=>b.classList.toggle("active", b.dataset.view===S.view && !S.openPlaylist || (S.view==="playlist"&&b.dataset.view===S.playlistParent) || (S.view==="author"&&b.dataset.view==="authors")));
 
   document.body.classList.remove("has-fab");     // the phone shuffle button; set again by the views that have one
   if(S.view==="playlists" && !S.openPlaylist){ return renderPlaylistIndex(); }
@@ -950,6 +990,20 @@ function render(){
   const ids = S.listIds = viewIds();
   listEl.innerHTML="";
 
+  if(S.view==="home" && !S.search.trim()){
+    const pinned=S.playlists.filter(p=>p.pinned);
+    if(pinned.length){
+      const title=el("div","section-title"); title.textContent="Pinned playlists";
+      listEl.appendChild(title);
+      renderPlaylistCards(pinned);
+    }else if(!S.guest){
+      const hint=el("div","pin-hint");
+      hint.textContent="To pin a playlist here, open its ⋯ menu and choose “Pin to Home”.";
+      listEl.appendChild(hint);
+    }
+    const recent=el("div","section-title"); recent.textContent="Recently added";
+    listEl.appendChild(recent);
+  }
   if(S.view==="author"){
     const a=authors().get(S.openAuthor), f=isFollowing(a.key);
     const back=el("div","backrow"); back.innerHTML="‹ Authors";
@@ -959,8 +1013,8 @@ function render(){
     head.append(nm,fb); listEl.append(back,head);
   }
   if(S.view==="playlist"){
-    const back=el("div","backrow"); back.innerHTML="‹ Playlists";
-    back.onclick=()=>{ S.openPlaylist=null; S.view="playlists"; render(); };
+    const back=el("div","backrow"); back.textContent="‹ "+new Map(TABS).get(S.playlistParent);
+    back.onclick=closePlaylist;
     listEl.appendChild(back);
     const pl=S.openPlaylist, head=el("div","pl-head"), pn=el("div","pn"), mb=el("button","more");
     pn.textContent=pl.name; const sm=el("small"); sm.textContent=(pl.isSmart?"Smart playlist · ":"")+playlistIds(pl).length+" tracks"+(pl.missing?" · "+pl.missing+" missing (their files aren’t in any music folder right now)":""); pn.appendChild(sm);
@@ -997,7 +1051,7 @@ function render(){
     const ph=el("span","ph"); ph.textContent="♪"; art.appendChild(ph);
     const meta=el("div","meta");
     const tt=el("div","t"); setTitle(tt,t);
-    const ss=el("div","s"); ss.textContent=t.artist+(t.album?" · "+t.album:"");
+    const ss=el("div","s"); artistLinks(ss,t.artist,t.album);
     meta.append(tt,ss);
     const like=el("button","like"+(t.liked?" on":"")); like.textContent=t.liked?"♥":"♡";
     like.onclick=e=>{ e.stopPropagation(); toggleLike(id); };
@@ -1065,18 +1119,36 @@ function renderPlaylistIndex(){
     const e=el("div","empty"); e.innerHTML="<p>No playlists yet. Create one to group tracks, or a smart playlist with rules.</p>";
     listEl.appendChild(e); return;
   }
+  renderPlaylistCards(S.playlists);
+}
+function openPlaylist(p){
+  if(S.view!=="playlist") S.playlistParent=S.view;
+  S.openPlaylist=p; S.view="playlist"; render(); listEl.scrollTop=0;
+}
+function closePlaylist(){
+  S.openPlaylist=null; S.view=S.playlistParent; render(); listEl.scrollTop=0;
+}
+function renderPlaylistCards(playlists){
   const grid=el("div","pl-index");
-  S.playlists.forEach(p=>{
+  playlists.forEach(p=>{
     const c=el("div","pl-card");
     const n=el("div","nm"); n.textContent=p.name;
     const sub=el("div","sub");
-    sub.textContent = p.isSmart ? "Smart · "+smartIds(p.rules||{}).length+" tracks"
-                                : playlistIds(p).length+" tracks"+(p.missing?" · "+p.missing+" missing":"");
+    const count=playlistIds(p).length;
+    sub.textContent=(p.isSmart?"Smart · ":"")+count+(count===1?" track":" tracks")+(p.missing?" · "+p.missing+" missing":"");
+    if(p.pinned && S.view==="playlists") sub.textContent+=" · Pinned";
     const more=el("button","more"); more.textContent="⋯"; more.title="More"; more.setAttribute("aria-label","Playlist menu");
     more.onclick=e=>{ e.stopPropagation(); playlistMenu(e.currentTarget,p); };
     const pt=el("div","pt"); pt.append(n,sub);
     c.append(plArt(p),pt,more);
-    c.onclick=()=>{ S.openPlaylist=p; S.view="playlist"; render(); listEl.scrollTop=0; };
+    if(S.view==="home" && count){
+      const play=el("button","pl-play");
+      play.title="Play "+p.name; play.setAttribute("aria-label",play.title);
+      play.innerHTML='<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M5 3.5Q5 2 6.5 2.8L17 9Q18.5 10 17 11L6.5 17.2Q5 18 5 16.5Z"/></svg>';
+      play.onclick=e=>{ e.stopPropagation(); const ids=playlistIds(p); if(ids.length) playFrom(ids,0); };
+      c.appendChild(play);
+    }
+    c.onclick=()=>openPlaylist(p);
     c.oncontextmenu=e=>{ e.preventDefault(); playlistMenu({x:e.clientX,y:e.clientY},p); };
     grid.appendChild(c);
   });
@@ -1167,8 +1239,8 @@ function onTrackChanged(id){
     [t.title,/^unknown artist$/i.test(t.artist||"")?"":t.artist].filter(Boolean).join(" - "));
   $("#barYt").href=$("#npYt").href=yt;
   const artUrl = t.hasArt ? "api/art/"+id : "";
-  setTitle($("#barTitle"),t); $("#barArtist").textContent=t.artist;
-  setTitle($("#npTitle"),t); $("#npArtist").textContent=t.artist+(t.album?" · "+t.album:"");
+  setTitle($("#barTitle"),t); artistLinks($("#barArtist"),t.artist);
+  setTitle($("#npTitle"),t); artistLinks($("#npArtist"),t.artist,t.album);
   setArt($("#barArt"),artUrl); setArt($("#sheetArt"),artUrl); setArt($("#sheetBg"),artUrl);
   const liked=!!t.liked;
   $("#npLike").textContent=liked?"♥":"♡"; $("#npLike").classList.toggle("on",liked);
@@ -1310,7 +1382,7 @@ function collapse(){ sheetEl.classList.remove("open"); document.body.classList.r
 // the bar is the tap target that opens the player; its own controls never do
 $("#bar").addEventListener("click",e=>{
   if(e.target.closest(".ctrl,.bar-seek,#barRight,a.yt")) return;
-  if(sideActive()&&sheetOpen()) collapse(); else expand();
+  expand();
 });
 sideMql.addEventListener("change",()=>{
   if(sheetOpen()){ document.body.classList.toggle("side-open",sideActive()); if(sideActive()) renderQueue(true); }
@@ -1530,7 +1602,7 @@ function qItem(id,cls,xText){
   const m=el("div","qmeta");
   m.innerHTML='<div class="qt"><span></span></div><div class="qs"><span></span></div>';
   setTitle(m.querySelector(".qt>span"),t);
-  m.querySelector(".qs>span").textContent=t.artist;
+  artistLinks(m.querySelector(".qs>span"),t.artist);
   const x=el("button","qx"); x.textContent=xText;
   it.append(art,m,x);
   it.addEventListener("mouseenter",()=>{
@@ -1726,8 +1798,7 @@ async function togglePlaylistTrack(p,id,has){
     body:JSON.stringify({trackId:id})});
   await loadPlaylists();
   toast(has?"Removed from “"+p.name+"”":"Added to “"+p.name+"”");
-  if(S.view==="playlist"&&S.openPlaylist&&S.openPlaylist.id===p.id){
-    S.openPlaylist=S.playlists.find(q=>q.id===p.id)||null; render(); }
+  if(S.view==="home"||S.view==="playlists"||S.openPlaylist?.id===p.id) render();
 }
 // one-tap playlist picker for the mini bar's + button
 function playlistPicker(anchor,id){
@@ -1848,7 +1919,7 @@ function newPlaylist(smart, addId){
     const r=await fetch("api/playlists",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
     const {id}=await r.json(); await loadPlaylists();
     if(addId) await addToPlaylist(id, addId);
-    m.remove(); if(S.view==="playlists"||S.view==="playlist") render(); toast("Playlist created");
+    m.remove(); if(S.view==="home"||S.view==="playlists"||S.view==="playlist") render(); toast("Playlist created");
   };
 }
 // playlist cover: the uploaded / generated image, or the first letter of its name
@@ -1857,10 +1928,9 @@ function plArt(p){
   if(p.cover){ const im=el("img"); im.loading="lazy"; im.alt=""; im.src="api/playlists/"+p.id+"/cover?v="+p.cover; im.onerror=()=>im.remove(); d.appendChild(im); }
   return d;
 }
-async function afterCoverChange(id){
+async function afterCoverChange(){
   await loadPlaylists();
-  if(S.openPlaylist&&S.openPlaylist.id===id) S.openPlaylist=S.playlists.find(x=>x.id===id)||S.openPlaylist;
-  if(S.view==="playlists"||S.view==="playlist") render();
+  if(S.view==="home"||S.view==="playlists"||S.view==="playlist") render();
 }
 async function coverFail(r){ toast((await r.json().catch(()=>({}))).detail||"Cover update failed"); }
 function pickCover(p){
@@ -1869,7 +1939,7 @@ function pickCover(p){
     toast("Uploading cover…");
     const r=await fetch("api/playlists/"+p.id+"/cover",{method:"POST",headers:{"Content-Type":file.type||"application/octet-stream"},body:file}).catch(()=>null);
     if(!r||!r.ok) return r?coverFail(r):toast("Couldn’t reach the server");
-    await afterCoverChange(p.id); toast("Cover updated"); };
+    await afterCoverChange(); toast("Cover updated"); };
   f.click();
 }
 async function generateCover(p){
@@ -1877,12 +1947,12 @@ async function generateCover(p){
   for(let i=ids.length-1;i>0;i--){ const j=Math.random()*(i+1)|0; [ids[i],ids[j]]=[ids[j],ids[i]]; }   // random songs each time
   const r=await fetch("api/playlists/"+p.id+"/cover/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids:ids.slice(0,200)})}).catch(()=>null);
   if(!r||!r.ok) return r?coverFail(r):toast("Couldn’t reach the server");
-  await afterCoverChange(p.id); toast("Cover generated");
+  await afterCoverChange(); toast("Cover generated");
 }
 async function removeCover(p){
   const r=await fetch("api/playlists/"+p.id+"/cover",{method:"DELETE"}).catch(()=>null);
   if(!r||!r.ok) return r?coverFail(r):toast("Couldn’t reach the server");
-  await afterCoverChange(p.id); toast("Cover removed");
+  await afterCoverChange(); toast("Cover removed");
 }
 const playlistIds = p => p.isSmart ? smartIds(p.rules||{}) : (p.trackIds||[]).filter(id=>S.byId.has(id));
 function authorMenu(anchor,a){
@@ -1899,17 +1969,25 @@ function playlistMenu(anchor,p){            // anchor: the ⋯ button, or {x,y} 
   const m=el("div","menu");
   const add=(l,fn)=>{ const b=el("button"); b.textContent=l; b.onclick=()=>{fn();closeMenu();}; m.appendChild(b); };
   const ids=playlistIds(p);
-  add("Play",()=>{ S.openPlaylist=p; S.view="playlist"; const ids=viewIds(); if(ids.length) playFrom(ids,0); render(); });
+  add("Play",()=>{ openPlaylist(p); if(S.listIds.length) playFrom(S.listIds,0); });
   add("Play next",()=>playNextMany(ids,p.name));
   add("Add to queue",()=>addQueueMany(ids,p.name));
   if(!S.guest){
     m.appendChild(el("div","sep"));
+    add(p.pinned?"Unpin from Home":"Pin to Home",async()=>{
+      const pinned=!p.pinned;
+      const r=await fetch("api/playlists/"+p.id,{method:"PUT",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({pinned})}).catch(()=>null);
+      if(!r?.ok) return toast("Couldn’t update pinned playlists");
+      p.pinned=pinned;
+      render(); toast(pinned?"Pinned to Home":"Unpinned from Home");
+    });
     add("Upload cover…",()=>pickCover(p));
     add("Generate cover from songs",()=>generateCover(p));
     if(p.cover) add("Remove cover",()=>removeCover(p));
     add("Rename",()=>renamePlaylist(p));
     add("Delete",async()=>{ await fetch("api/playlists/"+p.id,{method:"DELETE"}); await loadPlaylists();
-      if(S.openPlaylist&&S.openPlaylist.id===p.id) S.openPlaylist=null; render(); });
+      if(S.openPlaylist?.id===p.id) closePlaylist(); else render(); });
   }
   placeMenu(m,anchor);
 }
@@ -2113,6 +2191,12 @@ function backupsModal(){
     catch(e){ m.remove(); return toast("Couldn't load backups"); }
     card.innerHTML="";
     if(phoneUI()) card.appendChild(accountButtons(m));
+    card.insertAdjacentHTML("beforeend",'<h3 class="sec">Download music</h3>');
+    const dli=el("div","bk-info");
+    dli.textContent="Paste a YouTube video or playlist link and save songs as m4a (with cover, artist and album). The download folder is set inside.";
+    const dlrow=el("div","bk-acts"), dlb=el("button","btn"); dlb.textContent="⬇ Download from YouTube…";
+    dlb.onclick=()=>{ m.remove(); downloadModal(); };
+    dlrow.appendChild(dlb); card.append(dli,dlrow);
     card.appendChild(tabsSection(fail));
     card.appendChild(volumeCurveSection());
     card.insertAdjacentHTML("beforeend",'<h3 class="sec">Authors</h3>');
@@ -2129,12 +2213,6 @@ function backupsModal(){
     ain.addEventListener("keydown",e=>{ if(e.key==="Enter") asave.click(); });
     arow.append(ain,asave); card.append(ainfo,arow);
     card.appendChild(foldersSection(fail));
-    card.insertAdjacentHTML("beforeend",'<h3 class="sec">Download music</h3>');
-    const dli=el("div","bk-info");
-    dli.textContent="Pick songs from a saved YouTube playlist and save them as m4a (with cover, artist and album). The download folder is set inside.";
-    const dlrow=el("div","bk-acts"), dlb=el("button","btn"); dlb.textContent="⬇ Download from YouTube…";
-    dlb.onclick=()=>{ m.remove(); downloadModal(); };
-    dlrow.appendChild(dlb); card.append(dli,dlrow);
     card.appendChild(pullSection(fail));
     card.insertAdjacentHTML("beforeend",'<h3 class="sec">Backups</h3>');
     const brow=el("div","bk-acts"), bin=el("input"), bsave=el("button","btn"), breset=el("button","btn");
@@ -2204,15 +2282,18 @@ function downloadModal(){
       '<div class="dl-row"><input type="text" id="dlDirIn" placeholder="/mnt/videos/Loop" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="500">'+
         '<button class="btn accent" id="dlDirSave">Save</button><button class="btn" id="dlDirReset" hidden>Default</button></div>'+
       '<div class="dl-note" id="dlDirMsg"></div></details>'+
-    '<details class="dl-sec" id="dlCk"><summary>YouTube cookies <span class="dl-badge" id="dlCkBadge"></span></summary>'+
+    '<details class="dl-sec" id="dlCk" open><summary>YouTube cookies <span class="dl-badge" id="dlCkBadge"></span></summary>'+
       '<p><b>Needed for downloads.</b> Without them YouTube often answers “Sign in to confirm you’re not a bot”. Paste them once - they stay on the server and are never shown again.</p>'+
       '<textarea id="dlCkText" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste a JSON cookie export, cookies.txt contents, or the Cookie: header value"></textarea>'+
       '<div class="dl-row"><button class="btn" id="dlCkPaste" hidden>Paste from clipboard</button><button class="btn accent" id="dlCkSave">Save cookies</button><button class="btn" id="dlCkTest" hidden>Test cookies</button>'+
         '<button class="btn" id="dlCkClear" hidden>Remove</button><span class="dl-note" id="dlCkMsg"></span></div>'+
-      '<p><b>On your phone:</b> use a browser cookie extension such as Cookie-Editor. On iPhone, enable it in Settings → Apps → Safari → Extensions, allow it for youtube.com and in Private browsing. Open youtube.com in a <b>private tab</b>, sign in, open the extension and export as <b>JSON</b>. Paste the whole export here and tap <b>Save cookies</b>. Netscape and header exports work too.</p>'+
-      '<p><b>On a computer:</b> open a <b>private window</b>, log in to youtube.com, then either use a cookies.txt extension (“Get cookies.txt LOCALLY”) and copy the youtube.com cookies, or press F12 → Network → click any request to youtube.com → Request Headers → copy the whole value after <code>cookie:</code>. Close the private tabs/window after exporting (a normal session keeps rotating the cookies, which breaks the saved copy). Saved cookies work for downloads from any device.</p></details>'+
+      '<details><summary>How to export cookies</summary><p><b>On your phone:</b> use a browser cookie extension such as Cookie-Editor. On iPhone, enable it in Settings → Apps → Safari → Extensions, allow it for youtube.com and in Private browsing. Open youtube.com in a <b>private tab</b>, sign in, open the extension and export as <b>JSON</b>. Paste the whole export here and tap <b>Save cookies</b>. Netscape and header exports work too.</p>'+
+      '<p><b>On a computer:</b> open a <b>private window</b>, log in to youtube.com, then either use a cookies.txt extension (“Get cookies.txt LOCALLY”) and copy the youtube.com cookies, or press F12 → Network → click any request to youtube.com → Request Headers → copy the whole value after <code>cookie:</code>. Close the private tabs/window after exporting (a normal session keeps rotating the cookies, which breaks the saved copy). Saved cookies work for downloads from any device.</p></details></details>'+
+    '<details class="dl-sec" open><summary>Download proxy</summary><p>Proxy runs on the server. Leave empty for a direct connection.</p>'+
+      '<div class="dl-row"><select id="dlProxyType" aria-label="Proxy protocol"><option value="http">HTTP</option><option value="socks5">SOCKS5</option></select>'+
+      '<input id="dlProxy" placeholder="127.0.0.1:1081" aria-label="Proxy address" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn" id="dlProxySave">Save proxy</button></div><div class="dl-note" id="dlProxyMsg"></div></details>'+
     '<div class="dl-row"><select id="dlSrc"></select><button class="btn accent" id="dlFetch">Fetch list</button><button class="btn" id="dlDel" hidden>Remove</button></div>'+
-    '<div class="dl-row"><input type="text" id="dlUrl" placeholder="Add a playlist link (https://youtube.com/playlist?list=…)" autocomplete="off" autocapitalize="off"><button class="btn" id="dlAdd">Add</button></div>'+
+    '<div class="dl-row"><input type="text" id="dlUrl" placeholder="Paste a YouTube playlist or video link" autocomplete="off" autocapitalize="off"><button class="btn" id="dlAdd">Add</button></div>'+
     '<div class="dl-note" id="dlMsg"></div>'+
     '<div class="dl-job" id="dlJob" hidden></div>'+
     '<div id="dlBody"></div>'+
@@ -2221,6 +2302,15 @@ function downloadModal(){
       '<span style="flex:1"></span><button class="btn" id="dlClose">Close</button><button class="btn accent" id="dlGo">Download</button></div>';
   const q=s=>card.querySelector(s);
   q("#dlClose").onclick=closeAll;
+  api("GET","api/dl/proxy").then(p=>{
+    if(p.url){const u=new URL(p.url);q("#dlProxyType").value=u.protocol.startsWith("socks")?"socks5":"http";q("#dlProxy").value=u.host;}
+  }).catch(e=>say(q("#dlProxyMsg"),e.message,true));
+  q("#dlProxySave").onclick=async()=>{
+    const value=q("#dlProxy").value.trim();
+    try{await api("PUT","api/dl/proxy",{url:value?q("#dlProxyType").value+"://"+value:""});say(q("#dlProxyMsg"),"Saved — applies to the next fetch or download");}
+    catch(e){say(q("#dlProxyMsg"),e.message,true);}
+  };
+
 
   // --- warnings / cookies / folder ---
   const cookiesBad=()=>{ const c=(D.tools&&D.tools.cookies)||{}; return !!(c.set&&(c.expired||(c.check&&c.check.ok===false))); };
@@ -2298,7 +2388,7 @@ function downloadModal(){
   // --- playlists ---
   q("#dlSrc").onchange=()=>{ D.sid=q("#dlSrc").value?+q("#dlSrc").value:null; D.sel.clear(); D.last=null; loadSource(); };
   q("#dlAdd").onclick=async()=>{
-    const node=q("#dlMsg"), url=q("#dlUrl").value.trim(); if(!url) return say(node,"Paste a playlist link first",true);
+    const node=q("#dlMsg"), url=q("#dlUrl").value.trim(); if(!url) return say(node,"Paste a YouTube playlist or video link first",true);
     say(node,"Saving…");
     try{ const j=await api("POST","api/dl/sources",{url}); q("#dlUrl").value=""; D.sid=j.id; D.sel.clear(); await loadTools(); say(node,"Saved - fetching the list…"); await fetchList(); }
     catch(e){ say(node,e.message,true); }
@@ -2523,7 +2613,7 @@ function randomHere(){
   const pick=a=>a[Math.random()*a.length|0];
   if(S.view==="playlists"&&!S.openPlaylist){
     if(!S.playlists.length){ toast("No playlists yet"); return; }
-    const p=pick(S.playlists); S.openPlaylist=p; S.view="playlist"; render(); listEl.scrollTop=0; toast("Opened “"+p.name+"”"); return;
+    const p=pick(S.playlists); openPlaylist(p); toast("Opened “"+p.name+"”"); return;
   }
   if(S.view==="authors"){
     const q=stripSep(S.search), list=[...authors().values()].filter(a=>!q||stripSep(a.name).includes(q));
@@ -2535,19 +2625,31 @@ function randomHere(){
   playFrom(all,all.indexOf(pick(ok)));
 }
 addEventListener("keydown",e=>{
-  if(e.target.tagName==="INPUT"||e.target.tagName==="TEXTAREA"||e.target.tagName==="SELECT"||e.target.isContentEditable) return;
-  if(e.code==="KeyW"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&!e.repeat){ e.preventDefault(); randomHere(); return; }
-  if(e.code==="Space"){ e.preventDefault(); togglePlay(); }
-  else if(e.code==="ArrowRight" && e.shiftKey) nextTrack();
-  else if(e.code==="ArrowLeft" && e.shiftKey) prevTrack();
-  else if(S.follow&&e.code.startsWith("Arrow")) return;
-  else if(e.code==="ArrowRight"){ cur().currentTime=Math.min((cur().duration||0),cur().currentTime+10); }
-  else if(e.code==="ArrowLeft"){ cur().currentTime=Math.max(0,cur().currentTime-10); }
-  else if(e.code==="Escape"){
+  const target=e.target, typing=target.isContentEditable||target.closest("textarea,select,input:not([type=range]):not([type=button]):not([type=checkbox])");
+  if(typing) return;
+  if(e.code==="KeyW"&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&!e.repeat){e.preventDefault();randomHere();return;}
+  if(e.code==="Space"){
+    e.preventDefault();e.stopPropagation();if(!e.repeat) togglePlay();return;
+  }
+  if(e.altKey||e.metaKey) return;
+  if(e.code.startsWith("Arrow")){
+    e.preventDefault();e.stopPropagation();
+    if(e.ctrlKey&&e.code==="ArrowRight"){nextTrack();return;}
+    if(e.ctrlKey&&e.code==="ArrowLeft"){prevTrack();return;}
+    if(followLocked()) return;
+    if(e.code==="ArrowRight"||e.code==="ArrowLeft"){
+      const a=cur(),time=S.role==="output"?a.currentTime:(S._ctrlTime||0),dur=a.duration||tr(currentId())?.duration||0;
+      seekTo(Math.max(0,Math.min(dur,time+(e.code==="ArrowRight"?10:-10))));
+    }else{
+      setVolume(Math.max(0,Math.min(1,S.volume+(e.code==="ArrowUp"?.05:-.05))));persist();
+      if(S.role==="output") syncState();else sendCmdSoon("volume",S.volume);
+    }
+  }else if(e.code==="Escape"){
     if($("#queuePop").classList.contains("open")) closeQueuePop();
     else if($("#sleepPop").classList.contains("open")) closeSleepPop();
-    else if(!sideActive()) collapse(); }          // the docked side panel is part of the page: Esc doesn't hide it
-});
+    else if(!sideActive()) collapse();
+  }
+},{capture:true});
 
 // ---- persistence (per device) ----
 let pT=null;
@@ -3003,7 +3105,7 @@ async function initAuth(){
   S.view=orderedTabs()[0][0];                     // open on the first visible tab, not always Library
   await loadTracks(); await loadPlaylists();
   if(S.view==="history") await loadHistory().catch(()=>{});
-  if(S.view==="playlists"||S.view==="history") render();    // the first render ran before these arrived
+  if(S.view==="home"||S.view==="playlists"||S.view==="history") render();    // the first render ran before these arrived
   restore(); connectSync(); if(sideActive()) expand(); })();
 })();
 </script>

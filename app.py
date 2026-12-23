@@ -162,6 +162,8 @@ def init_db():
 def migrate_db():
     """Columns added after the first release (also needed after restoring an older backup)."""
     with db() as c:
+        if "pinned" not in {r[1] for r in c.execute("PRAGMA table_info(playlists)")}:
+            c.execute("ALTER TABLE playlists ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in c.execute("PRAGMA table_info(tracks)")}
         if "missing" not in cols:
             # missing=1: the file is gone but the row stays because likes / playlists / history hang on it
@@ -833,7 +835,7 @@ def backups_restore(name: str):
 # following: lower-cased author keys pinned to the top of the Authors tab.
 DEFAULT_AUTHOR_SEP = "/"
 # tabOrder: order of the top tabs (same on every device); always returns every tab exactly once.
-TAB_IDS = ["library", "authors", "recent", "liked", "most", "history", "playlists"]
+TAB_IDS = ["home", "library", "authors", "recent", "liked", "most", "history", "playlists"]
 _SETTINGS_LOCK = threading.Lock()
 
 def _norm_tabs(raw) -> list[str]:
@@ -1013,6 +1015,14 @@ def dl_set_dir(body: dict = Body(...)):
         raise HTTPException(400, "path must be text")
     return _dl(ytdl.set_download_dir, path)           # "" = back to the default folder
 
+@app.get("/api/dl/proxy", dependencies=OWNER)
+def dl_proxy():
+    return ytdl.proxy_info()
+
+@app.put("/api/dl/proxy", dependencies=OWNER)
+def dl_set_proxy(body: dict = Body(...)):
+    return _dl(ytdl.set_proxy, body.get("url", ""))
+
 @app.post("/api/dl/cookies", dependencies=OWNER)
 def dl_cookies(body: dict = Body(...)):
     if body.get("action") == "clear":
@@ -1121,7 +1131,7 @@ def list_playlists():
         pls = c.execute("SELECT * FROM playlists ORDER BY name").fetchall()
         out = []
         for p in pls:
-            d = {"id": p["id"], "name": p["name"], "isSmart": bool(p["is_smart"]),
+            d = {"id": p["id"], "name": p["name"], "isSmart": bool(p["is_smart"]), "pinned": bool(p["pinned"]),
                  "rules": json.loads(p["rules"]) if p["rules"] else None}
             cp = PLCOVER_DIR / f"{p['id']}.jpg"
             d["cover"] = int(cp.stat().st_mtime) if cp.is_file() else None      # cache-buster for /cover, or null
@@ -1148,6 +1158,11 @@ def create_playlist(body: dict = Body(...)):
 @app.put("/api/playlists/{pid}", dependencies=OWNER)
 def update_playlist(pid: int, body: dict = Body(...)):
     with db() as c:
+        if "pinned" in body:
+            if not isinstance(body["pinned"], bool):
+                raise HTTPException(400, "Expected a boolean for pinned")
+            if not c.execute("UPDATE playlists SET pinned=? WHERE id=?", (body["pinned"], pid)).rowcount:
+                raise HTTPException(404, "Playlist not found")
         if "name" in body:
             c.execute("UPDATE playlists SET name=? WHERE id=?", (body["name"].strip(), pid))
         if "rules" in body:

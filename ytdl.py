@@ -510,7 +510,7 @@ def check_cookies(timeout=60):
     os.close(fd)
     try:
         shutil.copyfile(cookie_path(), tmp)
-        cmd = [sys.executable, "-m", "yt_dlp", "--cookies", tmp, "--flat-playlist", "--dump-single-json",
+        cmd = [sys.executable, "-m", "yt_dlp", *_proxy_args(), "--cookies", tmp, "--flat-playlist", "--dump-single-json",
                "--playlist-end", "1", "--no-warnings", "https://www.youtube.com/playlist?list=WL"]
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=_env(),
@@ -632,15 +632,52 @@ def runtime_problem(rt=None):
             "challenge. Run ./install.sh, or install Deno from https://deno.com, and restart mus.")
 
 
+def _configured_proxy():
+    """None inherits system settings, an explicitly empty value forces direct access."""
+    try:
+        url = (ytdl_dir() / "proxy.txt").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        url = os.environ.get("MUS_DOWNLOAD_PROXY")
+        return url.strip() if url is not None else None
+    return url
+
+
+def proxy_info():
+    return {"url": _configured_proxy() or ""}
+
+
+def set_proxy(url):
+    if not isinstance(url, str):
+        raise ValueError("Proxy must be text")
+    url = url.strip()
+    if url:
+        try:
+            p = urlparse(url)
+            valid = p.scheme in ("http", "https", "socks5", "socks5h") and p.hostname and p.port and not p.username and not p.password and not p.query and not p.fragment and p.path in ("", "/")
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Use http://host:port or socks5://host:port")
+    path = ytdl_dir() / "proxy.txt"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(url)
+    return proxy_info()
+
+
+def _proxy_args():
+    proxy = _configured_proxy()
+    return [] if proxy is None else ["--proxy", proxy]
+
+
 def _env():
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     # systemd does not inherit the interactive shell's proxy settings.
-    proxy = env.get("MUS_DOWNLOAD_PROXY", "").strip()
-    if not proxy:
-        try:
-            proxy = (ytdl_dir() / "proxy.txt").read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            pass
+    proxy = _configured_proxy()
+    if proxy is None:
+        return env
+    for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        env.pop(key, None)
     if proxy:
         for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
             env[key] = proxy
@@ -693,13 +730,14 @@ def fetch_playlist(url, timeout=FETCH_TIMEOUT):
         return "", [], "yt-dlp isn't installed on the server (pip install -r requirements.txt)."
     tmp = None
     try:
-        cmd = [sys.executable, "-m", "yt_dlp"]
+        cmd = [sys.executable, "-m", "yt_dlp", *_proxy_args(), *js_runtime()["args"],
+               "--remote-components", "ejs:github"]
         if cookie_path().is_file():
             fd, tmp = tempfile.mkstemp(prefix="fetch_", suffix=".txt", dir=ytdl_dir())
             os.close(fd)
             shutil.copyfile(cookie_path(), tmp)
             cmd += ["--cookies", tmp]
-        cmd += ["--flat-playlist", "--dump-single-json", "--ignore-errors", "--no-warnings", url]
+        cmd += ["--flat-playlist", "--skip-download", "--ignore-no-formats-error", "--dump-single-json", "--ignore-errors", "--no-warnings", url]
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=timeout, env=_env(),
                                creationflags=_NO_WINDOW, **_TEXT)
@@ -940,7 +978,7 @@ def build_cmd(ids, out_dir, archive, cookie_file):
     batch = str(ytdl_dir() / f"run_{run_id}_urls.txt")
     with open(batch, "w", encoding="utf-8") as f:
         f.write("\n".join(f"https://www.youtube.com/watch?v={i}" for i in ids) + "\n")
-    cmd = [sys.executable, "-m", "yt_dlp", *js_runtime()["args"],
+    cmd = [sys.executable, "-m", "yt_dlp", *js_runtime()["args"], *_proxy_args(),
            "--cookies", str(cookie_file),
            # With cookies YouTube forces the default clients into SABR streaming; web_embedded keeps
            # the full DASH ladder (see Lasso/CLAUDE.md, yt-dlp issue #12482).
@@ -1200,7 +1238,7 @@ def start_update():
     def run():
         try:
             r = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp[default]", "yt-dlp-ejs"],
-                               capture_output=True, timeout=600, creationflags=_NO_WINDOW, **_TEXT)
+                               capture_output=True, timeout=600, env=_env(), creationflags=_NO_WINDOW, **_TEXT)
             if r.returncode == 0:
                 write("ok", f"yt-dlp {ytdlp_version()}")
             else:
